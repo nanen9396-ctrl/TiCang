@@ -1,0 +1,28 @@
+.pnpm-store/
+.worktrees/
+.superpowers/
+
+# Local sessions and machine state are never source deliverables.
+.browser/
+.codex/
+.agents/
+local.properties
+*.log
+*.dmp
+
+# Private credentials; placeholder-only examples remain reviewable.
+.env*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+*.p12
+*.pfx
+*.key
+*.pem
+AuthKey_*.p8
+*.mobileprovision
+
+# Original-question photos and notes are embedded in these private backups.
+*.ticang.json
+*.cuotiji.json

@@ -1,0 +1,1095 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <title>题仓 · 改版设计</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Noto+Serif+SC:wght@700;900&display=swap" rel="stylesheet" />
+    <style>
+      :root{
+        --bg:#F4F3EE;
+        --stage-bg:#E9E7DF;
+        --surface:#FFFFFF;
+        --surface-2:#EFEEE7;
+        --ink:#131A2C;
+        --ink-2:#59637A;
+        --ink-3:#9AA1B4;
+        --line:#E5E3D9;
+        --accent:#2451D3;
+        --accent-deep:#16295E;
+        --accent-soft:#E7EDFC;
+        --coral:#E0522D;
+        --coral-soft:#FBEAE3;
+        --amber:#B97A0F;
+        --amber-soft:#F8EEDC;
+        --green:#1E8F5F;
+        --green-soft:#E0F2E8;
+        --teal:#0E7C86;
+        --teal-soft:#E0F1F2;
+        --shadow-card:0 1px 2px rgba(19,26,44,.05),0 8px 24px -12px rgba(19,26,44,.12);
+        --shadow-pop:0 24px 48px -16px rgba(10,16,36,.35);
+        --nav-bg:rgba(255,255,255,.92);
+      }
+      @media (prefers-color-scheme: dark){
+        :root{
+          --bg:#0C101A;
+          --stage-bg:#070A12;
+          --surface:#161C2B;
+          --surface-2:#1D2538;
+          --ink:#EDF0F8;
+          --ink-2:#A3ADC2;
+          --ink-3:#6B7590;
+          --line:#263049;
+          --accent:#7C9BFF;
+          --accent-deep:#0F1B3D;
+          --accent-soft:#1D2A52;
+          --coral:#FF8A66;
+          --coral-soft:#3A231C;
+          --amber:#E5B45C;
+          --amber-soft:#372B14;
+          --green:#4CC38A;
+          --green-soft:#173326;
+          --teal:#4CC3CE;
+          --teal-soft:#14333A;
+          --shadow-card:0 1px 2px rgba(0,0,0,.3),0 8px 24px -12px rgba(0,0,0,.5);
+          --shadow-pop:0 24px 48px -16px rgba(0,0,0,.7);
+          --nav-bg:rgba(18,23,38,.92);
+        }
+      }
+      html,body{ margin:0; padding:0; }
+      body{
+        font-family:"Noto Sans SC",-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+        background:var(--stage-bg);
+        color:var(--ink);
+        -webkit-font-smoothing:antialiased;
+      }
+      button{ font-family:inherit; cursor:pointer; border:none; background:none; color:inherit; padding:0; }
+      input{ font-family:inherit; }
+      .num{ font-variant-numeric:tabular-nums; }
+
+      /* ---------- Stage layout ---------- */
+      .stage{
+        min-height:100dvh;
+        display:flex; align-items:center; justify-content:center;
+        gap:56px; padding:32px 20px;
+        box-sizing:border-box;
+      }
+      .notes{ display:none; max-width:340px; }
+      @media (min-width:1024px){
+        .notes{ display:block; }
+      }
+      .notes .brand{
+        font-family:"Noto Serif SC",serif; font-weight:900; font-size:44px; letter-spacing:.04em;
+      }
+      .notes .brand span{ color:var(--accent); }
+      .notes .tagline{ color:var(--ink-2); font-size:15px; line-height:1.7; margin:10px 0 28px; }
+      .notes h3{ font-size:13px; letter-spacing:.14em; color:var(--ink-3); margin:0 0 14px; font-weight:700; }
+      .note-item{ display:flex; gap:12px; padding:13px 0; border-top:1px solid var(--line); }
+      .note-item:first-of-type{ border-top:none; padding-top:0; }
+      .note-item .n{
+        flex:none; width:22px; height:22px; border-radius:7px; background:var(--accent-soft); color:var(--accent);
+        font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; margin-top:1px;
+      }
+      .note-item b{ display:block; font-size:14.5px; margin-bottom:2px; }
+      .note-item p{ margin:0; font-size:13px; line-height:1.6; color:var(--ink-2); }
+      .notes .hint{ margin-top:26px; font-size:12.5px; color:var(--ink-3); line-height:1.7; }
+
+      /* ---------- Phone frame ---------- */
+      .phone{
+        position:relative; flex:none;
+        width:min(402px,100%);
+        height:min(852px,calc(100dvh - 40px));
+        background:var(--bg);
+        border-radius:44px;
+        box-shadow:0 0 0 1px rgba(19,26,44,.10),0 40px 80px -32px rgba(10,16,36,.45);
+        overflow:hidden;
+        display:flex; flex-direction:column;
+      }
+      @media (max-width:560px){
+        .stage{ padding:0; }
+        .phone{ width:100%; height:100dvh; border-radius:0; box-shadow:none; }
+      }
+      .views{ flex:1; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; position:relative; }
+      .views::-webkit-scrollbar{ display:none; }
+      .view{ display:none; padding:0 20px 28px; animation:fadeIn .25s ease; }
+      .view.active{ display:block; }
+      @keyframes fadeIn{ from{ opacity:0; transform:translateY(6px);} to{ opacity:1; transform:none;} }
+      @media (prefers-reduced-motion: reduce){
+        .view{ animation:none; }
+        *{ transition:none !important; }
+      }
+
+      /* ---------- Home header ---------- */
+      .home-head{ padding:26px 2px 4px; display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+      .home-head h1{ margin:0; font-size:23px; font-weight:900; letter-spacing:.01em; line-height:1.25; }
+      .home-head .motto{ margin:6px 0 0; font-size:13px; line-height:1.6; color:var(--ink-2); font-weight:400; }
+      .avatar{
+        flex:none; width:42px; height:42px; border-radius:14px; background:var(--accent-deep); color:#fff;
+        display:flex; align-items:center; justify-content:center; font-weight:700; font-size:16px;
+        font-family:"Noto Serif SC",serif;
+      }
+      @media (prefers-color-scheme: dark){ .avatar{ background:var(--accent-soft); color:var(--accent); } }
+
+      /* ---------- Today review card ---------- */
+      .today{
+        margin-top:18px; background:var(--surface); color:var(--ink); border:1px solid var(--line);
+        border-radius:24px; padding:20px; box-shadow:var(--shadow-card);
+        display:flex; gap:18px; align-items:center; position:relative; overflow:hidden;
+      }
+      .today::after{
+        content:""; position:absolute; right:-46px; top:-46px; width:150px; height:150px; border-radius:50%;
+        border:26px solid var(--surface-2); opacity:.55;
+      }
+      .ring-wrap{ position:relative; flex:none; width:84px; height:84px; }
+      .ring-wrap svg{ transform:rotate(-90deg); }
+      .ring-bg{ stroke:var(--surface-2); }
+      .ring-fg{ stroke:var(--accent); stroke-linecap:round; transition:stroke-dashoffset .6s ease; }
+      .ring-label{ position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+      .ring-label b{ font-size:19px; line-height:1; }
+      .ring-label small{ font-size:10px; color:var(--ink-3); margin-top:3px; letter-spacing:.08em; }
+      .today .t-info{ flex:1; min-width:0; position:relative; z-index:1; }
+      .today .t-info h2{ margin:0 0 5px; font-size:17.5px; font-weight:700; }
+      .today .t-info p{ margin:0; font-size:12.5px; line-height:1.6; color:var(--ink-2); }
+      .today .t-info p b{ color:var(--accent); font-weight:700; }
+      .btn-review{
+        margin-top:12px; background:var(--accent); color:#fff; font-weight:700; font-size:13.5px;
+        padding:9px 18px; border-radius:999px; display:inline-flex; align-items:center; gap:6px;
+        transition:transform .15s ease;
+      }
+      .btn-review:active{ transform:scale(.96); }
+
+      /* ---------- Capture card (compact: the floating FAB is the primary capture entry) ---------- */
+      .capture{
+        margin-top:12px; width:100%; text-align:left; background:var(--surface); border:1px solid var(--line);
+        border-radius:18px; padding:11px 14px; display:flex; align-items:center; gap:11px; box-shadow:var(--shadow-card);
+        transition:transform .15s ease;
+      }
+      .capture:active{ transform:scale(.985); }
+      .capture .cam{
+        flex:none; width:38px; height:38px; border-radius:12px; background:var(--accent-soft);
+        display:flex; align-items:center; justify-content:center; color:var(--accent);
+      }
+      .capture h2{ margin:0; font-size:15px; font-weight:700; line-height:1.3; }
+      .capture p{ margin:1px 0 0; font-size:11.5px; color:var(--ink-2); line-height:1.45; }
+      .capture .go{
+        flex:none; margin-left:auto; width:28px; height:28px; border-radius:50%; background:var(--surface-2);
+        display:flex; align-items:center; justify-content:center; color:var(--ink-2);
+      }
+      .quick-row{ display:flex; gap:8px; margin-top:8px; }
+      .quick{
+        flex:1; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:8px 0;
+        font-size:12.5px; font-weight:500; color:var(--ink-2); display:flex; align-items:center; justify-content:center; gap:6px;
+      }
+      .quick svg{ color:var(--ink-3); }
+      .quick:active{ background:var(--surface-2); }
+
+      /* ---------- Section titles / search ---------- */
+      .sec-head{ display:flex; align-items:baseline; justify-content:space-between; margin:26px 2px 12px; }
+      .sec-head h2{ margin:0; font-size:17px; font-weight:900; }
+      .sec-head .more{ font-size:12.5px; color:var(--ink-3); font-weight:500; }
+      .search{
+        display:flex; align-items:center; gap:9px; background:var(--surface); border:1px solid var(--line);
+        border-radius:14px; padding:11px 14px; margin-top:22px; color:var(--ink-3);
+      }
+      .search input{ border:none; outline:none; background:none; flex:1; font-size:14px; color:var(--ink); min-width:0; }
+      .search input::placeholder{ color:var(--ink-3); }
+
+      /* ---------- Category cards ---------- */
+      .cat-list{ display:flex; flex-direction:column; gap:10px; }
+      .cat{
+        width:100%; text-align:left; background:var(--surface); border:1px solid var(--line); border-radius:20px;
+        padding:15px 16px; display:flex; gap:13px; align-items:center; box-shadow:var(--shadow-card);
+        transition:transform .15s ease;
+      }
+      .cat:active{ transform:scale(.985); }
+      .cat .ic{
+        flex:none; width:46px; height:46px; border-radius:15px; display:flex; align-items:center; justify-content:center;
+      }
+      .ic.blue{ background:var(--accent-soft); color:var(--accent); }
+      .ic.coral{ background:var(--coral-soft); color:var(--coral); }
+      .ic.teal{ background:var(--teal-soft); color:var(--teal); }
+      .ic.amber{ background:var(--amber-soft); color:var(--amber); }
+      .ic.green{ background:var(--green-soft); color:var(--green); }
+      .ic.plain{ background:var(--surface-2); color:var(--ink-2); }
+      .cat .c-main{ flex:1; min-width:0; }
+      .cat .c-top{ display:flex; align-items:center; gap:8px; }
+      .cat .c-name{ font-size:15.5px; font-weight:700; }
+      .badge{
+        font-size:10.5px; font-weight:700; color:#fff; background:var(--coral); border-radius:999px; padding:2px 7px;
+      }
+      .cat .c-sub{ font-size:12px; color:var(--ink-3); margin-top:3px; display:flex; gap:10px; flex-wrap:wrap; }
+      .cat .c-sub .due{ color:var(--coral); font-weight:600; }
+      .cat .bar{ height:5px; border-radius:99px; background:var(--surface-2); margin-top:9px; overflow:hidden; }
+      .cat .bar i{ display:block; height:100%; border-radius:99px; background:var(--accent); }
+      .cat .bar i.g{ background:var(--green); }
+      .cat .chev{ flex:none; color:var(--ink-3); }
+      .empty-note{ text-align:center; color:var(--ink-3); font-size:13px; padding:22px 0 6px; display:none; }
+
+      /* ---------- Recent questions ---------- */
+      .q-card{
+        background:var(--surface); border:1px solid var(--line); border-radius:20px; padding:16px; margin-bottom:10px;
+        box-shadow:var(--shadow-card); width:100%; text-align:left;
+      }
+      .q-meta{ display:flex; align-items:center; gap:8px; margin-bottom:9px; }
+      .tag{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; }
+      .tag.blue{ background:var(--accent-soft); color:var(--accent); }
+      .tag.teal{ background:var(--teal-soft); color:var(--teal); }
+      .tag.amber{ background:var(--amber-soft); color:var(--amber); }
+      .q-time{ margin-left:auto; font-size:11.5px; color:var(--ink-3); }
+      .q-text{ font-size:14.5px; line-height:1.65; margin:0; }
+      .q-foot{ display:flex; align-items:center; gap:8px; margin-top:11px; }
+      .status{ font-size:11.5px; font-weight:600; display:inline-flex; align-items:center; gap:5px; }
+      .status::before{ content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+      .status.weak{ color:var(--coral); }
+      .status.mid{ color:var(--amber); }
+      .status.good{ color:var(--green); }
+      .q-foot .redo{ margin-left:auto; font-size:12.5px; font-weight:600; color:var(--accent); }
+
+      /* ---------- Bottom nav ---------- */
+      .tabbar{
+        flex:none; position:relative; z-index:30;
+        background:var(--nav-bg); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+        border-top:1px solid var(--line);
+        display:flex; align-items:stretch; padding:8px 10px calc(10px + env(safe-area-inset-bottom));
+      }
+      .tab{
+        flex:1; display:flex; flex-direction:column; align-items:center; gap:3px; padding:4px 0 2px;
+        font-size:10.5px; font-weight:500; color:var(--ink-3); border-radius:12px;
+      }
+      .tab.on{ color:var(--accent); font-weight:700; }
+      .tab-fab{ flex:none; width:64px; display:flex; justify-content:center; }
+      .fab{
+        width:52px; height:52px; border-radius:19px; background:var(--accent); color:#fff; margin-top:-22px;
+        display:flex; align-items:center; justify-content:center;
+        box-shadow:0 12px 24px -8px rgba(36,81,211,.6); border:3.5px solid var(--bg);
+        transition:transform .15s ease;
+      }
+      .fab:active{ transform:scale(.93); }
+
+      /* ---------- Overlay pages (detail / review) ---------- */
+      .overlay{
+        position:absolute; inset:0; z-index:40; background:var(--bg);
+        transform:translateX(102%); transition:transform .34s cubic-bezier(.32,.72,.24,1);
+        display:flex; flex-direction:column;
+      }
+      .overlay.open{ transform:none; }
+      .ov-head{
+        flex:none; display:flex; align-items:center; gap:12px; padding:20px 20px 12px;
+      }
+      .back{
+        width:38px; height:38px; border-radius:13px; background:var(--surface); border:1px solid var(--line);
+        display:flex; align-items:center; justify-content:center; color:var(--ink); flex:none;
+      }
+      .ov-head h2{ margin:0; font-size:19px; font-weight:900; }
+      .ov-head .sub{ font-size:12px; color:var(--ink-3); margin-top:2px; }
+      .ov-body{ flex:1; overflow-y:auto; padding:4px 20px 28px; scrollbar-width:none; }
+      .ov-body::-webkit-scrollbar{ display:none; }
+      .stat-strip{ display:flex; gap:10px; margin:8px 0 18px; }
+      .stat-cell{
+        flex:1; background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:13px 6px; text-align:center;
+      }
+      .stat-cell b{ font-size:19px; display:block; }
+      .stat-cell span{ font-size:11px; color:var(--ink-3); }
+      .stat-cell b.coral{ color:var(--coral); }
+      .stat-cell b.green{ color:var(--green); }
+
+      /* ---------- Review mode ---------- */
+      .rev-progress{ display:flex; align-items:center; gap:10px; margin:6px 0 16px; }
+      .rev-progress .track{ flex:1; height:6px; border-radius:99px; background:var(--surface-2); overflow:hidden; }
+      .rev-progress .track i{ display:block; height:100%; background:var(--accent); border-radius:99px; transition:width .4s ease; }
+      .rev-progress span{ font-size:12px; color:var(--ink-3); font-weight:600; }
+      .flash{
+        background:var(--surface); border:1px solid var(--line); border-radius:26px; padding:24px 22px;
+        box-shadow:var(--shadow-card); min-height:300px; display:flex; flex-direction:column;
+      }
+      .flash .q-text{ font-size:16.5px; line-height:1.75; }
+      .answer{
+        margin-top:18px; border-top:1px dashed var(--line); padding-top:16px; display:none;
+      }
+      .answer.show{ display:block; animation:fadeIn .3s ease; }
+      .answer .a-label{ font-size:11px; font-weight:700; letter-spacing:.12em; color:var(--green); }
+      .answer p{ font-size:14.5px; line-height:1.75; margin:7px 0 0; color:var(--ink-2); }
+      .answer p b{ color:var(--ink); }
+      .btn-answer{
+        margin-top:auto; padding-top:20px;
+      }
+      .btn-answer button{
+        width:100%; background:var(--accent-soft); color:var(--accent); font-weight:700; font-size:14.5px;
+        padding:13px; border-radius:15px;
+      }
+      .grade-row{ display:none; gap:10px; margin-top:14px; }
+      .grade-row.show{ display:flex; }
+      .grade{
+        flex:1; padding:14px 0; border-radius:16px; font-size:14.5px; font-weight:700; text-align:center;
+      }
+      .grade.again{ background:var(--coral-soft); color:var(--coral); }
+      .grade.ok{ background:var(--green-soft); color:var(--green); }
+      .rev-done{ text-align:center; padding:44px 10px; display:none; }
+      .rev-done.show{ display:block; animation:fadeIn .3s ease; }
+      .rev-done .big{
+        width:72px; height:72px; border-radius:26px; background:var(--green-soft); color:var(--green);
+        display:flex; align-items:center; justify-content:center; margin:0 auto 18px;
+      }
+      .rev-done h3{ margin:0 0 8px; font-size:20px; font-weight:900; }
+      .rev-done p{ margin:0 0 22px; font-size:13.5px; color:var(--ink-2); line-height:1.7; }
+      .rev-done .btn-review{ background:var(--accent); color:#fff; margin-top:0; }
+
+      /* ---------- Stats view ---------- */
+      .page-head{ padding:26px 2px 0; }
+      .page-head h1{ margin:0; font-size:23px; font-weight:900; }
+      .page-head p{ margin:5px 0 0; font-size:13px; color:var(--ink-2); }
+      .panel{
+        background:var(--surface); border:1px solid var(--line); border-radius:22px; padding:18px;
+        box-shadow:var(--shadow-card); margin-top:16px;
+      }
+      .panel h3{ margin:0 0 4px; font-size:14.5px; font-weight:700; }
+      .panel .p-sub{ font-size:12px; color:var(--ink-3); margin:0 0 14px; }
+      .chart{ width:100%; height:auto; display:block; }
+      .kpi-row{ display:flex; gap:10px; margin-top:16px; }
+      .kpi{
+        flex:1; background:var(--surface); border:1px solid var(--line); border-radius:20px; padding:15px 14px;
+        box-shadow:var(--shadow-card);
+      }
+      .kpi b{ font-size:21px; display:block; }
+      .kpi span{ font-size:11.5px; color:var(--ink-3); }
+      .kpi .delta{ font-size:11px; font-weight:700; color:var(--green); margin-top:4px; display:block; }
+
+      /* ---------- Profile view ---------- */
+      .profile-card{
+        margin-top:20px; background:var(--surface); border:1px solid var(--line); border-radius:22px; padding:18px;
+        display:flex; gap:14px; align-items:center; box-shadow:var(--shadow-card);
+      }
+      .profile-card .avatar{ width:52px; height:52px; border-radius:17px; font-size:19px; }
+      .profile-card b{ font-size:16.5px; display:block; }
+      .profile-card span{ font-size:12.5px; color:var(--ink-3); }
+      .menu{ margin-top:16px; background:var(--surface); border:1px solid var(--line); border-radius:22px; overflow:hidden; box-shadow:var(--shadow-card); }
+      .menu-row{
+        width:100%; display:flex; align-items:center; gap:12px; padding:15px 16px; text-align:left;
+        font-size:14.5px; font-weight:500; border-top:1px solid var(--line);
+      }
+      .menu-row:first-child{ border-top:none; }
+      .menu-row svg:first-child{ color:var(--ink-3); flex:none; }
+      .menu-row .chev{ margin-left:auto; color:var(--ink-3); }
+      .menu-row .val{ margin-left:auto; font-size:12.5px; color:var(--ink-3); }
+      .menu-row .val + .chev{ margin-left:0; }
+
+      /* ---------- Capture sheet / toast ---------- */
+      .scrim{
+        position:absolute; inset:0; z-index:50; background:rgba(8,12,24,.45);
+        opacity:0; pointer-events:none; transition:opacity .25s ease;
+      }
+      .scrim.show{ opacity:1; pointer-events:auto; }
+      .sheet{
+        position:absolute; left:0; right:0; bottom:0; z-index:51; background:var(--surface);
+        border-radius:28px 28px 0 0; padding:12px 20px calc(22px + env(safe-area-inset-bottom));
+        transform:translateY(105%); transition:transform .32s cubic-bezier(.32,.72,.24,1);
+      }
+      .sheet.show{ transform:none; }
+      .sheet .grab{ width:40px; height:4.5px; border-radius:99px; background:var(--line); margin:2px auto 16px; }
+      .sheet h3{ margin:0 0 4px; font-size:17px; font-weight:900; text-align:center; }
+      .sheet .s-sub{ text-align:center; font-size:12.5px; color:var(--ink-3); margin:0 0 18px; }
+      .sheet-opt{
+        width:100%; display:flex; align-items:center; gap:14px; padding:15px 6px; text-align:left;
+        border-top:1px solid var(--line); font-size:15px; font-weight:600;
+      }
+      .sheet-opt small{ display:block; font-size:12px; color:var(--ink-3); font-weight:400; margin-top:2px; }
+      .sheet-opt .ic{ width:44px; height:44px; border-radius:14px; }
+      .sheet-cancel{
+        width:100%; margin-top:14px; padding:13px; border-radius:15px; background:var(--surface-2);
+        font-size:14.5px; font-weight:600; color:var(--ink-2);
+      }
+      .toast{
+        position:absolute; left:50%; bottom:108px; transform:translate(-50%,16px); z-index:60;
+        background:var(--ink); color:var(--bg); font-size:13.5px; font-weight:600;
+        padding:11px 18px; border-radius:999px; opacity:0; pointer-events:none; transition:all .3s ease;
+        display:flex; align-items:center; gap:8px; white-space:nowrap; box-shadow:var(--shadow-pop);
+      }
+      .toast.show{ opacity:1; transform:translate(-50%,0); }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <!-- Desktop-only design notes -->
+      <aside class="notes" aria-label="改版说明">
+        <div class="brand">题<span>仓</span></div>
+        <p class="tagline">错题本 App 首页改版 —— 保留原有的信息架构（拍照录入 + 我的题库），重做视觉层级与复习闭环。</p>
+        <h3>这次改了什么</h3>
+        <div class="note-item"><span class="n">1</span><div><b>降噪的配色与字体</b><p>去掉过饱和的亮蓝和满屏粗黑字，改用暖纸色底 + 墨蓝主色，标题用衬线体收住气质，正文回归正常字重对比。</p></div></div>
+        <div class="note-item"><span class="n">2</span><div><b>题库从「列表」变「卡片」</b><p>每个分类直接露出题量、待复习数和掌握进度，不用点进去才知道学得怎么样；「待分类」用角标提醒处理。</p></div></div>
+        <div class="note-item"><span class="n">3</span><div><b>新增今日复习闭环</b><p>首页顶部就是今日待复习进度环，点进去是闪卡复习：看题 → 显示答案 → 自评掌握程度，进度实时回写首页。</p></div></div>
+        <div class="note-item"><span class="n">4</span><div><b>底部导航 + 中央拍照键</b><p>最高频的拍照录入放进底部中央悬浮键，任何页面一键可达；相册导入、手动录入收进快捷入口。</p></div></div>
+        <p class="hint">右侧是可点按的交互原型：可以切换底部标签、搜索题库、点进分类、完成一轮复习，或点拍照键试一次录入。跟随系统深色模式。</p>
+      </aside>
+
+      <!-- Phone -->
+      <div class="phone" id="phone">
+        <div class="views" id="views">
+
+          <!-- ===== View: Home ===== -->
+          <section class="view active" id="view-home">
+            <div class="home-head">
+              <div>
+                <h1><span id="greetingText">下午好</span>，Ryan</h1>
+                <p class="motto" id="dailyMotto">错过的题，是下一次得分的伏笔。</p>
+              </div>
+              <div class="avatar">题</div>
+            </div>
+
+            <div class="today">
+              <div class="ring-wrap">
+                <svg width="84" height="84" viewBox="0 0 84 84">
+                  <circle class="ring-bg" cx="42" cy="42" r="36" fill="none" stroke-width="7"/>
+                  <circle class="ring-fg" id="ringFg" cx="42" cy="42" r="36" fill="none" stroke-width="7"
+                          stroke-dasharray="226.2" stroke-dashoffset="226.2"/>
+                </svg>
+                <div class="ring-label"><b class="num" id="ringPct">0%</b><small>今日进度</small></div>
+              </div>
+              <div class="t-info">
+                <h2>今日复习</h2>
+                <p id="todayText">还有 <b class="num">4 道</b>到期错题等你巩固，做完今天就清零。</p>
+                <button class="btn-review" id="btnStartReview">开始复习
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <button class="capture" data-capture>
+              <span class="cam">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              </span>
+              <span>
+                <h2>拍照录入</h2>
+                <p>对准错题拍一张，自动识别题干并归档到对应科目</p>
+              </span>
+              <span class="go">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </span>
+            </button>
+            <div class="quick-row">
+              <button class="quick" data-capture>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                相册导入
+              </button>
+              <button class="quick" id="btnManual">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                手动录入
+              </button>
+            </div>
+
+            <div class="search">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+              <input id="searchInput" type="text" placeholder="搜索题库或题目关键词" autocomplete="off" />
+            </div>
+
+            <div class="sec-head">
+              <h2>我的题库</h2>
+              <span class="more num" id="totalCount">共 311 道</span>
+            </div>
+            <div class="cat-list" id="catList"></div>
+            <div class="empty-note" id="catEmpty">没有找到匹配的题库</div>
+
+            <div class="sec-head">
+              <h2>最近录入</h2>
+              <span class="more">按时间排序</span>
+            </div>
+            <div id="recentList"></div>
+          </section>
+
+          <!-- ===== View: Review tab (entry) ===== -->
+          <section class="view" id="view-review">
+            <div class="page-head">
+              <h1>复习</h1>
+              <p>按遗忘曲线排好的到期错题，少量多次效果最好。</p>
+            </div>
+            <div class="today" style="margin-top:16px;">
+              <div class="t-info" style="padding-left:2px;">
+                <h2>今日待复习 · <span class="num" id="reviewDueCount">4</span> 道</h2>
+                <p>来自考研数学、公务员考试，含 2 道「总错」题。</p>
+                <button class="btn-review" id="btnStartReview2">开始复习
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="sec-head"><h2>复习计划</h2></div>
+            <div class="cat-list">
+              <div class="cat" style="cursor:default;">
+                <span class="ic coral"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+                <div class="c-main"><div class="c-top"><span class="c-name">明天到期</span></div>
+                <div class="c-sub"><span class="num">7 道 · 高中课程、大学课程</span></div></div>
+              </div>
+              <div class="cat" style="cursor:default;">
+                <span class="ic amber"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+                <div class="c-main"><div class="c-top"><span class="c-name">本周内到期</span></div>
+                <div class="c-sub"><span class="num">18 道 · 全部题库</span></div></div>
+              </div>
+              <div class="cat" style="cursor:default;">
+                <span class="ic green"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.1V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg></span>
+                <div class="c-main"><div class="c-top"><span class="c-name">已掌握</span></div>
+                <div class="c-sub"><span class="num">196 道 · 连续复习满 3 次自动毕业</span></div></div>
+              </div>
+            </div>
+            <div class="sec-head"><h2>总错的题</h2><span class="more">错 3 次以上</span></div>
+            <div id="weakList"></div>
+          </section>
+
+          <!-- ===== View: Stats ===== -->
+          <section class="view" id="view-stats">
+            <div class="page-head">
+              <h1>学习数据</h1>
+              <p>本周复习节奏和各科掌握情况。</p>
+            </div>
+            <div class="kpi-row" style="margin-top:18px;">
+              <div class="kpi"><b class="num">311</b><span>累计错题</span><span class="delta">本周 +23</span></div>
+              <div class="kpi"><b class="num">71%</b><span>整体掌握率</span><span class="delta">较上周 +4%</span></div>
+              <div class="kpi"><b class="num">6 天</b><span>连续复习</span><span class="delta">保持得不错</span></div>
+            </div>
+            <div class="panel">
+              <h3>本周复习量</h3>
+              <p class="p-sub">每天完成的复习题数 · 目标 12 道/天</p>
+              <svg class="chart" viewBox="0 0 320 168" role="img" aria-label="本周每天复习题数柱状图：周四8、周五12、周六6、周日15、周一10、周二18、周三进行中">
+                <line x1="8" y1="126" x2="312" y2="126" stroke="var(--line)" stroke-width="1"/>
+                <line x1="8" y1="66" x2="312" y2="66" stroke="var(--accent)" stroke-width="1" stroke-dasharray="4 4" opacity=".55"/>
+                <text x="312" y="60" text-anchor="end" font-size="9.5" fill="var(--ink-3)">目标 12</text>
+                <g fill="var(--accent)">
+                  <rect x="22" y="86" width="26" height="40" rx="6" opacity=".45"/>
+                  <rect x="66" y="66" width="26" height="60" rx="6" opacity=".65"/>
+                  <rect x="110" y="96" width="26" height="30" rx="6" opacity=".45"/>
+                  <rect x="154" y="51" width="26" height="75" rx="6" opacity=".8"/>
+                  <rect x="198" y="76" width="26" height="50" rx="6" opacity=".65"/>
+                  <rect x="242" y="36" width="26" height="90" rx="6"/>
+                </g>
+                <rect x="286" y="66" width="26" height="60" rx="6" fill="none" stroke="var(--ink-3)" stroke-width="1.4" stroke-dasharray="4 4"/>
+                <g font-size="10.5" fill="var(--ink-2)" text-anchor="middle" font-weight="600">
+                  <text x="35" y="112" fill="#fff">8</text><text x="79" y="86" fill="#fff">12</text>
+                  <text x="123" y="116" fill="#fff">6</text><text x="167" y="71" fill="#fff">15</text>
+                  <text x="211" y="96" fill="#fff">10</text><text x="255" y="56" fill="#fff">18</text>
+                </g>
+                <g font-size="10" fill="var(--ink-3)" text-anchor="middle">
+                  <text x="35" y="146">周四</text><text x="79" y="146">周五</text><text x="123" y="146">周六</text>
+                  <text x="167" y="146">周日</text><text x="211" y="146">周一</text><text x="255" y="146">周二</text>
+                  <text x="299" y="146">今天</text>
+                </g>
+              </svg>
+            </div>
+            <div class="panel">
+              <h3>各科掌握率</h3>
+              <p class="p-sub">按最近一次复习结果统计</p>
+              <div id="subjectBars"></div>
+            </div>
+          </section>
+
+          <!-- ===== View: Profile ===== -->
+          <section class="view" id="view-me">
+            <div class="page-head"><h1>我的</h1></div>
+            <div class="profile-card">
+              <div class="avatar">R</div>
+              <div><b>Ryan</b><span>已坚持整理错题 42 天</span></div>
+            </div>
+            <div class="menu">
+              <button class="menu-row" data-menu="导出错题本">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                导出错题本 PDF
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+              <button class="menu-row" data-menu="打印复习单">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                打印今日复习单
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+              <button class="menu-row" data-menu="复习提醒">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+                每日复习提醒
+                <span class="val">20:30</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+              <button class="menu-row" data-menu="外观">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>
+                外观
+                <span class="val">跟随系统</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+            <div class="menu">
+              <button class="menu-row" data-menu="新建议题库">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                新建议题库
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+              <button class="menu-row" data-menu="回收站">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                回收站
+                <span class="val num">3 道</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- ===== Bottom tab bar ===== -->
+        <nav class="tabbar" aria-label="主导航">
+          <button class="tab on" data-tab="home">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            题库
+          </button>
+          <button class="tab" data-tab="review">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+            复习
+          </button>
+          <div class="tab-fab">
+            <button class="fab" data-capture aria-label="拍照录入">
+              <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </button>
+          </div>
+          <button class="tab" data-tab="stats">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="1"/><rect x="12" y="8" width="3" height="10" rx="1"/><rect x="17" y="5" width="3" height="13" rx="1"/></svg>
+            数据
+          </button>
+          <button class="tab" data-tab="me">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+            我的
+          </button>
+        </nav>
+
+        <!-- ===== Overlay: category detail ===== -->
+        <div class="overlay" id="ovDetail" aria-hidden="true">
+          <div class="ov-head">
+            <button class="back" data-close="ovDetail" aria-label="返回">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+            </button>
+            <div><h2 id="detailTitle">考研数学</h2><div class="sub" id="detailSub"></div></div>
+          </div>
+          <div class="ov-body">
+            <div class="stat-strip">
+              <div class="stat-cell"><b class="num" id="dTotal">0</b><span>题目总数</span></div>
+              <div class="stat-cell"><b class="num coral" id="dDue">0</b><span>待复习</span></div>
+              <div class="stat-cell"><b class="num green" id="dMaster">0%</b><span>掌握率</span></div>
+            </div>
+            <div id="detailList"></div>
+          </div>
+        </div>
+
+        <!-- ===== Overlay: review session ===== -->
+        <div class="overlay" id="ovReview" aria-hidden="true">
+          <div class="ov-head">
+            <button class="back" data-close="ovReview" aria-label="退出复习">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+            <div><h2>今日复习</h2><div class="sub">先自己想一遍，再看答案自评</div></div>
+          </div>
+          <div class="ov-body">
+            <div id="revMain">
+              <div class="rev-progress">
+                <div class="track"><i id="revBar" style="width:0%"></i></div>
+                <span class="num" id="revCount">1 / 4</span>
+              </div>
+              <div class="flash">
+                <div class="q-meta">
+                  <span class="tag blue" id="revTag">考研数学 · 高等数学</span>
+                  <span class="q-time" id="revWrong">已错 2 次</span>
+                </div>
+                <p class="q-text" id="revQ"></p>
+                <div class="answer" id="revAnswer">
+                  <span class="a-label">参考答案</span>
+                  <p id="revA"></p>
+                </div>
+                <div class="btn-answer" id="revShowWrap">
+                  <button id="btnShowAnswer">显示答案</button>
+                </div>
+              </div>
+              <div class="grade-row" id="gradeRow">
+                <button class="grade again" id="btnAgain">还没掌握</button>
+                <button class="grade ok" id="btnOk">已掌握</button>
+              </div>
+            </div>
+            <div class="rev-done" id="revDone">
+              <div class="big">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+              </div>
+              <h3>今日复习完成</h3>
+              <p id="revDoneText">4 道全部过了一遍。</p>
+              <button class="btn-review" data-close="ovReview">回到首页</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== Capture sheet ===== -->
+        <div class="scrim" id="scrim"></div>
+        <div class="sheet" id="sheet" aria-hidden="true">
+          <div class="grab"></div>
+          <h3>录入错题</h3>
+          <p class="s-sub">识别后可改分类，先存进来不会丢</p>
+          <button class="sheet-opt" data-add="camera">
+            <span class="ic blue" style="display:flex;align-items:center;justify-content:center;">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </span>
+            <span>拍照录入<small>对准题目，自动裁剪识别</small></span>
+          </button>
+          <button class="sheet-opt" data-add="album">
+            <span class="ic teal" style="display:flex;align-items:center;justify-content:center;">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            </span>
+            <span>从相册选择<small>支持一次多选批量导入</small></span>
+          </button>
+          <button class="sheet-opt" data-add="manual">
+            <span class="ic amber" style="display:flex;align-items:center;justify-content:center;">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            </span>
+            <span>手动输入<small>打字或粘贴题目文字</small></span>
+          </button>
+          <button class="sheet-cancel" id="sheetCancel">取消</button>
+        </div>
+
+        <div class="toast" id="toast">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span id="toastText">已录入</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function(){
+        "use strict";
+        var $ = function(s, r){ return (r||document).querySelector(s); };
+        var $$ = function(s, r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
+
+        var ICONS = {
+          sigma: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5H7l6 7-6 7h11"/></svg>',
+          briefcase: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
+          book: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+          cap: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 9L12 4 2 9l10 5 10-5z"/><path d="M6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/><path d="M22 9v5"/></svg>',
+          inbox: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+          grid: '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+          chev: '<svg class="chev" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'
+        };
+
+        var STATUS = {
+          weak: { cls:"weak", label:"还没掌握" },
+          mid:  { cls:"mid",  label:"有点模糊" },
+          good: { cls:"good", label:"已掌握" }
+        };
+
+        var categories = [
+          { id:"kaoyan",  name:"考研数学",   icon:"sigma",     color:"blue",  total:128, due:9, master:72, updated:"今天 09:41" },
+          { id:"gongwu",  name:"公务员考试", icon:"briefcase", color:"teal",  total:86,  due:5, master:64, updated:"昨天 21:03" },
+          { id:"gaozhong",name:"高中课程",   icon:"book",      color:"amber", total:54,  due:3, master:81, updated:"周一" },
+          { id:"daxue",   name:"大学课程",   icon:"cap",       color:"green", total:37,  due:2, master:58, updated:"10月28日" },
+          { id:"pending", name:"待分类",     icon:"inbox",     color:"coral", total:6,   due:6, master:0,  updated:"刚刚", pending:true },
+          { id:"all",     name:"全部错题",   icon:"grid",      color:"plain", total:311, due:25, master:71, updated:"" }
+        ];
+
+        var questions = {
+          kaoyan: [
+            { tag:"高等数学", cls:"blue", time:"今天 09:41", status:"weak", text:"求极限 lim(x→0) (eˣ − 1 − x) / x²，并说明所用方法。" },
+            { tag:"线性代数", cls:"blue", time:"昨天 22:17", status:"mid",  text:"设 A 为 3 阶矩阵，|A| = 2，求 |2A⁻¹ + A*| 的值。" },
+            { tag:"概率论",   cls:"blue", time:"周一 20:02", status:"mid",  text:"设 X ~ N(1, 4)，Y = 2X − 1，求 P(Y < 3)。" },
+            { tag:"高等数学", cls:"blue", time:"周日 15:44", status:"good", text:"求函数 f(x) = x³ − 3x² − 9x + 5 的单调区间与极值。" }
+          ],
+          gongwu: [
+            { tag:"判断推理", cls:"teal", time:"昨天 21:03", status:"weak", text:"所有参加培训的人都通过了考核，李明没有通过考核。由此可以推出什么？" },
+            { tag:"数量关系", cls:"teal", time:"周二 19:26", status:"mid",  text:"一项工程甲单独做需 12 天，乙单独做需 18 天，两人合作需多少天完成？" },
+            { tag:"言语理解", cls:"teal", time:"周一 08:15", status:"good", text:"依次填入横线处的词语最恰当的一项是：他的发言____，赢得了阵阵掌声。" }
+          ],
+          gaozhong: [
+            { tag:"物理 · 力学", cls:"amber", time:"周一 21:30", status:"mid",  text:"质量为 2 kg 的物体在光滑水平面上受 6 N 拉力，求 3 s 末的速度与位移。" },
+            { tag:"化学 · 方程式", cls:"amber", time:"周日 10:12", status:"weak", text:"配平并写出离子方程式：铜与稀硝酸反应生成硝酸铜、一氧化氮和水。" }
+          ],
+          daxue: [
+            { tag:"高等数学", cls:"blue", time:"10月28日", status:"mid",  text:"求二重积分 ∬(x + y) dσ，其中 D 为由 y = x、y = 0、x = 1 围成的区域。" },
+            { tag:"大学英语", cls:"teal", time:"10月26日", status:"good", text:"The committee has ____ the proposal until more data is available.（postponed / devoted / claimed）" }
+          ],
+          pending: [
+            { tag:"未识别科目", cls:"amber", time:"刚刚", status:"weak", text:"求函数 f(x) = x³ − 3x 的极值点与极值。" }
+          ],
+          all: []
+        };
+        questions.all = questions.kaoyan.concat(questions.gongwu, questions.gaozhong, questions.daxue);
+
+        var recent = [
+          { cat:"kaoyan", tag:"考研数学 · 高等数学", cls:"blue", time:"今天 09:41", status:"weak", text:"求极限 lim(x→0) (eˣ − 1 − x) / x²，并说明所用方法。" },
+          { cat:"gongwu", tag:"公务员考试 · 判断推理", cls:"teal", time:"昨天 21:03", status:"weak", text:"所有参加培训的人都通过了考核，李明没有通过考核。由此可以推出什么？" },
+          { cat:"kaoyan", tag:"考研数学 · 线性代数", cls:"blue", time:"昨天 22:17", status:"mid", text:"设 A 为 3 阶矩阵，|A| = 2，求 |2A⁻¹ + A*| 的值。" }
+        ];
+
+        var deck = [
+          { tag:"考研数学 · 高等数学", wrong:"已错 2 次",
+            q:"求极限 lim(x→0) (eˣ − 1 − x) / x²。",
+            a:"用泰勒展开：eˣ = 1 + x + x²/2 + o(x²)，分子化简为 x²/2 + o(x²)，故极限为 <b>1/2</b>。易错点：直接用等价无穷小替换时忽略了二阶项。" },
+          { tag:"考研数学 · 线性代数", wrong:"已错 1 次",
+            q:"设 A 为 3 阶矩阵，|A| = 2，求 |A⁻¹| 与 |2A|。",
+            a:"|A⁻¹| = 1/|A| = <b>1/2</b>；|2A| = 2³·|A| = 8 × 2 = <b>16</b>。易错点：数乘行列式时，k 要按阶数次方提出。" },
+          { tag:"公务员考试 · 判断推理", wrong:"已错 3 次",
+            q:"所有参加培训的人都通过了考核，李明没有通过考核。由此可以推出什么？",
+            a:"由「通过考核」是否定后件，可推出否定前件：<b>李明没有参加培训</b>。易错点：把充分条件当成必要条件，误推「参加了培训」。" },
+          { tag:"高中课程 · 物理", wrong:"已错 1 次",
+            q:"质量为 2 kg 的物体静止在光滑水平面上，受恒力 6 N 作用，求 3 s 末的速度与这段时间内的位移。",
+            a:"a = F/m = 3 m/s²；v = at = <b>9 m/s</b>；s = ½at² = <b>13.5 m</b>。易错点：漏掉初速度为 0 的条件，直接套匀速公式。" }
+        ];
+
+        /* ---------- Render: categories ---------- */
+        var catList = $("#catList");
+        function renderCats(filter){
+          catList.innerHTML = "";
+          var shown = 0;
+          categories.forEach(function(c){
+            if(filter && c.name.indexOf(filter) === -1) return;
+            shown++;
+            var btn = document.createElement("button");
+            btn.className = "cat";
+            var badge = c.pending ? '<span class="badge num">' + c.total + ' 待处理</span>' : "";
+            var sub = c.id === "all"
+              ? '<span>横跨全部题库</span><span class="due num">待复习 ' + c.due + ' 道</span>'
+              : '<span class="num">' + c.total + ' 道题</span>' +
+                (c.due ? '<span class="due num">待复习 ' + c.due + '</span>' : '<span>无待复习</span>') +
+                (c.updated ? '<span>' + c.updated + '更新</span>' : "");
+            var bar = c.pending
+              ? '<div class="bar"><i style="width:100%;background:var(--coral)"></i></div>'
+              : '<div class="bar"><i class="' + (c.master >= 70 ? "g" : "") + '" style="width:' + c.master + '%"></i></div>';
+            btn.innerHTML =
+              '<span class="ic ' + c.color + '">' + ICONS[c.icon] + '</span>' +
+              '<span class="c-main"><span class="c-top"><span class="c-name">' + c.name + '</span>' + badge + '</span>' +
+              '<span class="c-sub">' + sub + '</span>' + bar + '</span>' + ICONS.chev;
+            btn.addEventListener("click", function(){ openDetail(c); });
+            catList.appendChild(btn);
+          });
+          $("#catEmpty").style.display = shown ? "none" : "block";
+        }
+
+        /* ---------- Render: question cards ---------- */
+        function qCard(q, catId){
+          var st = STATUS[q.status];
+          var el = document.createElement("button");
+          el.className = "q-card";
+          el.innerHTML =
+            '<span class="q-meta" style="display:flex;"><span class="tag ' + q.cls + '">' + q.tag + '</span>' +
+            '<span class="q-time">' + q.time + '</span></span>' +
+            '<p class="q-text">' + q.text + '</p>' +
+            '<span class="q-foot" style="display:flex;"><span class="status ' + st.cls + '">' + st.label + '</span>' +
+            '<span class="redo">再做一遍</span></span>';
+          el.addEventListener("click", function(){
+            var cat = null;
+            categories.forEach(function(c){ if(c.id === catId) cat = c; });
+            if(cat) openDetail(cat);
+          });
+          return el;
+        }
+        function renderRecent(){
+          var wrap = $("#recentList"); wrap.innerHTML = "";
+          recent.forEach(function(q){ wrap.appendChild(qCard(q, q.cat)); });
+        }
+        function renderWeak(){
+          var wrap = $("#weakList"); wrap.innerHTML = "";
+          [recent[1], recent[0]].forEach(function(q){ wrap.appendChild(qCard(q, q.cat)); });
+        }
+        function renderSubjectBars(){
+          var data = [
+            { name:"考研数学", pct:72 }, { name:"公务员考试", pct:64 },
+            { name:"高中课程", pct:81 }, { name:"大学课程", pct:58 }
+          ];
+          var wrap = $("#subjectBars"); wrap.innerHTML = "";
+          data.forEach(function(d){
+            var row = document.createElement("div");
+            row.style.cssText = "display:flex;align-items:center;gap:12px;padding:8px 0;";
+            row.innerHTML =
+              '<span style="width:74px;flex:none;font-size:13px;font-weight:500;">' + d.name + '</span>' +
+              '<span style="flex:1;height:7px;border-radius:99px;background:var(--surface-2);overflow:hidden;"><i style="display:block;height:100%;border-radius:99px;width:' + d.pct + '%;background:' + (d.pct >= 70 ? "var(--green)" : "var(--accent)") + '"></i></span>' +
+              '<b class="num" style="width:38px;text-align:right;font-size:13.5px;">' + d.pct + '%</b>';
+            wrap.appendChild(row);
+          });
+        }
+
+        /* ---------- Detail overlay ---------- */
+        function openOverlay(id){
+          var ov = $("#" + id);
+          ov.classList.add("open"); ov.setAttribute("aria-hidden","false");
+        }
+        function closeOverlay(id){
+          var ov = $("#" + id);
+          ov.classList.remove("open"); ov.setAttribute("aria-hidden","true");
+        }
+        function openDetail(cat){
+          $("#detailTitle").textContent = cat.name;
+          $("#detailSub").textContent = cat.pending ? "拍照录入后还没归类的题目" : "按目标与科目整理";
+          $("#dTotal").textContent = cat.total;
+          $("#dDue").textContent = cat.due;
+          $("#dMaster").textContent = cat.master + "%";
+          var list = $("#detailList"); list.innerHTML = "";
+          var qs = questions[cat.id] || [];
+          if(!qs.length){
+            list.innerHTML = '<p style="text-align:center;color:var(--ink-3);font-size:13px;padding:26px 0;">这个题库暂时是空的</p>';
+          }
+          qs.forEach(function(q){ list.appendChild(qCard(q, cat.id)); });
+          openOverlay("ovDetail");
+        }
+        $$("[data-close]").forEach(function(b){
+          b.addEventListener("click", function(){ closeOverlay(b.getAttribute("data-close")); });
+        });
+
+        /* ---------- Tabs ---------- */
+        var viewsEl = $("#views");
+        $$(".tab").forEach(function(t){
+          t.addEventListener("click", function(){
+            $$(".tab").forEach(function(x){ x.classList.remove("on"); });
+            t.classList.add("on");
+            $$(".view").forEach(function(v){ v.classList.remove("active"); });
+            $("#view-" + t.getAttribute("data-tab")).classList.add("active");
+            viewsEl.scrollTop = 0;
+          });
+        });
+
+        /* ---------- Search ---------- */
+        $("#searchInput").addEventListener("input", function(e){
+          renderCats(e.target.value.trim());
+        });
+
+        /* ---------- Toast ---------- */
+        var toastTimer = null;
+        function toast(msg){
+          $("#toastText").textContent = msg;
+          var t = $("#toast");
+          t.classList.add("show");
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(function(){ t.classList.remove("show"); }, 2400);
+        }
+
+        /* ---------- Capture sheet ---------- */
+        var sheet = $("#sheet"), scrim = $("#scrim");
+        function openSheet(){ sheet.classList.add("show"); scrim.classList.add("show"); sheet.setAttribute("aria-hidden","false"); }
+        function closeSheet(){ sheet.classList.remove("show"); scrim.classList.remove("show"); sheet.setAttribute("aria-hidden","true"); }
+        $$("[data-capture]").forEach(function(b){ b.addEventListener("click", openSheet); });
+        $("#sheetCancel").addEventListener("click", closeSheet);
+        scrim.addEventListener("click", closeSheet);
+
+        var sampleNew = [
+          "求曲线 y = x² 与直线 y = 2x 所围图形的面积。",
+          "已知等差数列 {aₙ} 的前 n 项和 Sₙ = n² + 2n，求通项 aₙ。",
+          "翻译：It is no use crying over spilt milk. 并指出其中的句型。"
+        ];
+        var newIdx = 0;
+        $$("[data-add]").forEach(function(b){
+          b.addEventListener("click", function(){
+            closeSheet();
+            var text = sampleNew[newIdx % sampleNew.length]; newIdx++;
+            var q = { tag:"待识别", cls:"amber", time:"刚刚", status:"weak", text:text };
+            questions.pending.unshift(q);
+            recent.unshift({ cat:"pending", tag:"待分类 · 刚刚录入", cls:"amber", time:"刚刚", status:"weak", text:text });
+            categories.forEach(function(c){
+              if(c.id === "pending"){ c.total++; c.due++; }
+              if(c.id === "all"){ c.total++; c.due++; }
+            });
+            $("#totalCount").textContent = "共 " + categories[5].total + " 道";
+            renderCats($("#searchInput").value.trim());
+            renderRecent();
+            toast("已录入 1 道，先放进「待分类」");
+          });
+        });
+        $("#btnManual").addEventListener("click", function(){
+          toast("手动录入：点拍照键也能从这里进");
+        });
+        $$("[data-menu]").forEach(function(b){
+          b.addEventListener("click", function(){ toast("「" + b.getAttribute("data-menu") + "」为原型示意"); });
+        });
+
+        /* ---------- Review session ---------- */
+        var revIndex = 0, revOk = 0, revDoneCount = 0;
+        var RING_C = 226.2;
+        function updateToday(){
+          var pct = Math.round(revDoneCount / deck.length * 100);
+          $("#ringFg").style.strokeDashoffset = (RING_C * (1 - pct / 100)).toFixed(1);
+          $("#ringPct").textContent = pct + "%";
+          var left = deck.length - revDoneCount;
+          $("#reviewDueCount").textContent = left;
+          if(left > 0){
+            $("#todayText").innerHTML = '还有 <b class="num">' + left + ' 道</b>到期错题等你巩固，做完今天就清零。';
+          } else {
+            $("#todayText").innerHTML = "今天的复习全部完成，<b>明天见</b>。";
+          }
+        }
+        function showCard(){
+          var item = deck[revIndex];
+          $("#revTag").textContent = item.tag;
+          $("#revWrong").textContent = item.wrong;
+          $("#revQ").textContent = item.q;
+          $("#revA").innerHTML = item.a;
+          $("#revAnswer").classList.remove("show");
+          $("#gradeRow").classList.remove("show");
+          $("#revShowWrap").style.display = "block";
+          $("#revCount").textContent = (revIndex + 1) + " / " + deck.length;
+          $("#revBar").style.width = (revIndex / deck.length * 100) + "%";
+        }
+        function startReview(){
+          revIndex = 0; revOk = 0;
+          $("#revMain").style.display = "block";
+          $("#revDone").classList.remove("show");
+          showCard();
+          openOverlay("ovReview");
+        }
+        $("#btnStartReview").addEventListener("click", startReview);
+        $("#btnStartReview2").addEventListener("click", startReview);
+        $("#btnShowAnswer").addEventListener("click", function(){
+          $("#revAnswer").classList.add("show");
+          $("#gradeRow").classList.add("show");
+          $("#revShowWrap").style.display = "none";
+        });
+        function grade(ok){
+          if(ok) revOk++;
+          revIndex++;
+          revDoneCount = Math.min(deck.length, revIndex);
+          updateToday();
+          if(revIndex >= deck.length){
+            $("#revMain").style.display = "none";
+            $("#revBar").style.width = "100%";
+            $("#revDoneText").innerHTML = deck.length + " 道全部过了一遍，其中 <b>" + revOk + " 道</b>自评已掌握，" +
+              (deck.length - revOk) + " 道会缩短间隔、明天再出现。";
+            $("#revDone").classList.add("show");
+          } else {
+            showCard();
+          }
+        }
+        $("#btnOk").addEventListener("click", function(){ grade(true); });
+        $("#btnAgain").addEventListener("click", function(){ grade(false); });
+
+        /* ---------- Greeting + daily motto (rotates on each open) ---------- */
+        (function initGreeting(){
+          var hour = new Date().getHours();
+          var greeting = "下午好";
+          if(hour < 6) greeting = "夜深了";
+          else if(hour < 11) greeting = "早上好";
+          else if(hour < 13) greeting = "中午好";
+          else if(hour < 18) greeting = "下午好";
+          else if(hour < 23) greeting = "晚上好";
+          else greeting = "夜深了";
+          var gEl = document.getElementById("greetingText");
+          if(gEl) gEl.textContent = greeting;
+
+          var mottos = [
+            "错过的题，是下一次得分的伏笔。",
+            "今天多弄懂一道，考场上就少慌一分。",
+            "不怕慢，就怕站——先把今天这几道清掉。",
+            "复习不是重复，是把模糊一点点变清楚。",
+            "你整理的不只是错题，是自己的节奏。",
+            "每一道重做的题，都在悄悄替你提分。",
+            "先啃最容易错的，进步最明显。",
+            "把不会的变会，比刷一百道会的更值。",
+            "别跟别人比进度，跟昨天的自己比。",
+            "做完再休息，心里不欠账。",
+            "题目会忘，方法不会——记思路，不死记答案。",
+            "小步快跑，今天的几道就是今天的胜利。"
+          ];
+          var mEl = document.getElementById("dailyMotto");
+          if(mEl) mEl.textContent = mottos[Math.floor(Math.random() * mottos.length)];
+        })();
+
+        /* ---------- Init ---------- */
+        renderCats("");
+        renderRecent();
+        renderWeak();
+        renderSubjectBars();
+        updateToday();
+      })();
+    </script>
+  </body>
+</html>

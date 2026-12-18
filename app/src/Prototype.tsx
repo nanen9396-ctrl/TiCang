@@ -1,0 +1,1363 @@
+import {
+  Fragment,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArchiveIcon,
+  ArrowRightIcon,
+  CalendarIcon,
+  CameraIcon,
+  CheckCircledIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  Cross2Icon,
+  FileTextIcon,
+  ImageIcon,
+  MagnifyingGlassIcon,
+  Pencil1Icon,
+  ShuffleIcon,
+  PersonIcon,
+} from "@radix-ui/react-icons";
+import * as Dialog from "@radix-ui/react-dialog";
+import { MotionConfig } from "motion/react";
+import { Capacitor } from "@capacitor/core";
+import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
+import { FlowStack, KeyboardInput, KeyboardTextarea, MobileScroll, useFlow, useKeyboard, type FlowControls, type FlowScreen } from "./mobile";
+import type { OcrProgress } from "./ocr";
+import { adjustCrop, cropQuestionImage, type Crop, type CropDrag, type CropPoint } from "./question-crop";
+import { createBackupBlob, parseBackupFile } from "./wrongbook-backup";
+import {
+  classifyQuestion,
+  libraryGroupsWithCounts,
+  makeReviewQueue,
+  normalizeClassification,
+  questionTypes,
+  questionsForGroup,
+  UNCATEGORIZED,
+  type LibraryGroup,
+  type StoredQuestion,
+} from "./wrongbook-model";
+import {
+  addQuestion,
+  clearQuestions as clearStoredQuestions,
+  deleteQuestion,
+  importQuestions as importStoredQuestions,
+  listQuestions,
+  updateQuestion,
+} from "./wrongbook-store";
+import { formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import "./ticang-redesign.css";
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const targetChoices = ["大学课程", "考研数学", "公务员考试", "高中课程", UNCATEGORIZED];
+const subjectChoices = ["高等数学", "线性代数", "概率论", "行政职业能力测验", "申论", "语文", "英语", "物理", "化学", UNCATEGORIZED];
+
+const studyIcons = {
+  sigma: <path d="M18 5H7l6 7-6 7h11" />,
+  briefcase: <><rect x="2" y="7" width="20" height="14" rx="2" /><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" /></>,
+  book: <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />,
+  cap: <path d="M22 9L12 4 2 9l10 5 10-5zM6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5M22 9v5" />,
+  inbox: <path d="M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />,
+  grid: <>{[3, 14].flatMap(x => [3, 14].map(y => <rect key={x * 100 + y} x={x} y={y} width="7" height="7" rx="1.5" />))}</>,
+  review: <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />,
+  stats: <><path d="M3 3v18h18" /><rect x="7" y="12" width="3" height="6" rx="1" /><rect x="12" y="8" width="3" height="10" rx="1" /><rect x="17" y="5" width="3" height="13" rx="1" /></>,
+  me: <><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5" /></>,
+  camera: <><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></>,
+};
+
+function StudyIcon({ name }: { name: keyof typeof studyIcons }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{studyIcons[name]}</svg>;
+}
+
+type WrongbookSession = {
+  questions: StoredQuestion[];
+  loadState: "loading" | "ready" | "error";
+  loadError: string;
+  toast: string;
+  showToast: (message: string) => void;
+  retryQuestionLoad: () => void;
+  pendingQuestionIds: ReadonlySet<string>;
+  dataMutationPending: boolean;
+  saveQuestion: (question: StoredQuestion) => Promise<void>;
+  editQuestion: (question: StoredQuestion) => Promise<void>;
+  removeQuestion: (id: string) => Promise<void>;
+  importQuestionBatch: (questions: readonly StoredQuestion[]) => Promise<{ added: number; skipped: number }>;
+  clearAllQuestions: () => Promise<void>;
+};
+
+const WrongbookContext = createContext<WrongbookSession | null>(null);
+
+function useWrongbook() {
+  const session = useContext(WrongbookContext);
+  if (!session) throw new Error("WrongbookContext is missing");
+  return session;
+}
+
+function ClassificationField({ field, label, presets, value, onChange, disabled = false }: {
+  field: "target" | "subject";
+  label: string;
+  presets: readonly string[];
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const { questions } = useWrongbook();
+  const labelId = useId();
+  const keyboard = useKeyboard();
+  const choices = [...new Set([...presets, ...questions.map((question) => normalizeClassification(question[field]))])];
+  return (
+    <section className="form-section" aria-labelledby={labelId}>
+      <h3 id={labelId}>{label}</h3>
+      <div className="choice-row">
+        {choices.map((choice) => (
+          <button key={choice} type="button" className="choice-chip" aria-pressed={value.trim() === choice} disabled={disabled} onClick={() => onChange(choice)}>{choice}</button>
+        ))}
+      </div>
+      <KeyboardInput className="classification-input" aria-labelledby={labelId} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} onBlur={(event) => {
+        if (!(event.relatedTarget instanceof HTMLInputElement || event.relatedTarget instanceof HTMLTextAreaElement)) keyboard.hide();
+      }} placeholder={`选择或输入${label}`} />
+    </section>
+  );
+}
+
+function StoredImage({ image, alt, className }: { image: Blob; alt: string; className: string }) {
+  const [source, setSource] = useState("");
+
+  useEffect(() => {
+    if (!image.size) {
+      setSource("");
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setSource(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
+
+  return source ? <img className={className} src={source} alt={alt} draggable={false} /> : null;
+}
+
+function ReviewSession({ queueIds }: { queueIds: string[] }) {
+  const { questions } = useWrongbook();
+  const [currentId, setCurrentId] = useState(queueIds[0] ?? "");
+  const [showAnswer, setShowAnswer] = useState(false);
+  const questionsById = new Map(questions.map((question) => [question.id, question]));
+  const queue = queueIds.flatMap((id) => {
+    const question = questionsById.get(id);
+    return question ? [question] : [];
+  });
+  const liveIndex = queue.findIndex((question) => question.id === currentId);
+  const removedIndex = queueIds.indexOf(currentId);
+  const index = liveIndex >= 0 ? liveIndex : Math.min(Math.max(removedIndex, 0), queue.length - 1);
+  const question = queue[index];
+
+  useEffect(() => {
+    if (question?.id === currentId) return;
+    setCurrentId(question?.id ?? "");
+    setShowAnswer(false);
+  }, [currentId, question?.id]);
+
+  if (!question) {
+    return <MobileScroll className="app-screen review-page"><main className="review-content empty-library">还没有可复习的错题</main></MobileScroll>;
+  }
+
+  return (
+    <MobileScroll className="app-screen review-page">
+      <main className="review-content">
+        <div className="review-meta">
+          <span>第 {index + 1} / {queue.length} 题</span>
+          <span>{question.subject} · {question.questionType}</span>
+        </div>
+        <article className="review-card">
+          <StoredImage image={question.image} alt="原题图片" className="review-image" />
+          <h2>{question.prompt}</h2>
+          {showAnswer ? (
+            <div className="answer-text">
+              <p>正确答案：{question.answer || "未填写"}</p>
+              {question.note ? <small>笔记：{question.note}</small> : null}
+            </div>
+          ) : null}
+        </article>
+        <div className="review-actions">
+          <button className="secondary-button" type="button" onClick={() => setShowAnswer((value) => !value)}>
+            {showAnswer ? "隐藏答案" : "显示答案"}
+          </button>
+          <button className="primary-button" type="button" onClick={() => {
+            setCurrentId(queue[(index + 1) % queue.length].id);
+            setShowAnswer(false);
+          }}>
+            下一题
+          </button>
+        </div>
+      </main>
+    </MobileScroll>
+  );
+}
+
+function reviewScreen(queueIds: string[]): FlowScreen {
+  return {
+    id: "review",
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>刷错题</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: () => <ReviewSession queueIds={queueIds} />,
+  };
+}
+
+function LibraryView({ flow, group }: { flow: FlowControls; group: LibraryGroup }) {
+  const { questions } = useWrongbook();
+  const [query, setQuery] = useState("");
+  const currentQuestions = questionsForGroup(questions, group.id);
+  const isEmpty = currentQuestions.length === 0;
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleQuestions = currentQuestions.filter((question) => !normalizedQuery || [
+    question.prompt,
+    question.answer,
+    question.note,
+    question.target,
+    question.subject,
+    question.questionType,
+  ].some((value) => value.toLocaleLowerCase().includes(normalizedQuery)));
+
+  return (
+    <MobileScroll className="app-screen detail-page">
+      <main className="detail-content">
+        <div className="detail-summary">
+          <span>{currentQuestions.length} 道错题</span>
+          <p>按保存时间查看，或直接开始一轮复习。</p>
+        </div>
+        <KeyboardInput className="library-search" type="search" aria-label="搜索错题" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索题目、答案、笔记或分类" />
+        <div className="study-actions">
+          <button className="secondary-button" type="button" disabled={isEmpty} onClick={() => flow.push(reviewScreen(makeReviewQueue(currentQuestions, false).map(({ id }) => id)))}>
+            顺序刷题
+          </button>
+          <button className="primary-button shuffle-button" type="button" aria-label="乱序刷题" disabled={isEmpty} onClick={() => flow.push(reviewScreen(makeReviewQueue(currentQuestions, true).map(({ id }) => id)))}>
+            <ShuffleIcon aria-hidden="true" />乱序刷题
+          </button>
+        </div>
+        {isEmpty ? (
+          <p className="empty-library">还没有错题，先拍照录入一道吧</p>
+        ) : visibleQuestions.length === 0 ? (
+          <p className="empty-library">没有找到匹配的错题</p>
+        ) : (
+          <section className="question-list" aria-label="错题列表">
+            {visibleQuestions.map((question, questionIndex) => (
+              <button className="question-row" type="button" key={question.id} onClick={() => flow.push(questionScreen(question))}>
+                <span>{String(questionIndex + 1).padStart(2, "0")}</span>
+                <div><strong>{question.prompt}</strong><small>{question.subject} · {question.questionType}</small></div>
+              </button>
+            ))}
+          </section>
+        )}
+      </main>
+    </MobileScroll>
+  );
+}
+
+function libraryScreen(group: LibraryGroup): FlowScreen {
+  return {
+    id: `library-${group.id}`,
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>{group.title}</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: (flow) => <LibraryView flow={flow} group={group} />,
+  };
+}
+
+function QuestionDetail({ question }: { question: StoredQuestion }) {
+  const { questions, pendingQuestionIds, dataMutationPending, editQuestion, removeQuestion } = useWrongbook();
+  const liveFlow = useFlow();
+  const detailKey = useRef(liveFlow.current.key);
+  const storedQuestion = questions.find((item) => item.id === question.id);
+  const questionExists = Boolean(storedQuestion);
+  const sessionBusy = pendingQuestionIds.has(question.id);
+  const [prompt, setPrompt] = useState(question.prompt);
+  const [answer, setAnswer] = useState(question.answer);
+  const [target, setTarget] = useState(question.target);
+  const [subject, setSubject] = useState(question.subject);
+  const [questionType, setQuestionType] = useState(question.questionType);
+  const [note, setNote] = useState(question.note);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [awaitingSessionSync, setAwaitingSessionSync] = useState(sessionBusy);
+  const controlsDisabled = busy || sessionBusy || awaitingSessionSync || dataMutationPending;
+
+  useEffect(() => {
+    if (!questionExists && liveFlow.current.key === detailKey.current) liveFlow.pop();
+  }, [liveFlow, questionExists]);
+
+  useEffect(() => {
+    if (sessionBusy) {
+      setAwaitingSessionSync(true);
+      return;
+    }
+    if (!awaitingSessionSync || !storedQuestion) return;
+    setPrompt(storedQuestion.prompt);
+    setAnswer(storedQuestion.answer);
+    setTarget(storedQuestion.target);
+    setSubject(storedQuestion.subject);
+    setQuestionType(storedQuestion.questionType);
+    setNote(storedQuestion.note);
+    setAwaitingSessionSync(false);
+  }, [awaitingSessionSync, sessionBusy, storedQuestion]);
+
+  const clearFeedback = () => {
+    setStatus("");
+    setError("");
+  };
+
+  const save = async () => {
+    if (controlsDisabled) return;
+    clearFeedback();
+    if (!prompt.trim()) {
+      setError("请填写题目文字");
+      return;
+    }
+    setBusy(true);
+    const updated: StoredQuestion = {
+      ...(storedQuestion ?? question),
+      prompt: prompt.trim(),
+      answer: answer.trim(),
+      target: normalizeClassification(target),
+      subject: normalizeClassification(subject),
+      questionType,
+      note: note.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await editQuestion(updated);
+      setTarget(updated.target);
+      setSubject(updated.subject);
+      setStatus("已保存");
+    } catch {
+      setError("保存失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (controlsDisabled) return;
+    if (!window.confirm(`确定删除“${question.prompt.slice(0, 24)}”吗？`)) return;
+    setBusy(true);
+    clearFeedback();
+    try {
+      await removeQuestion(question.id);
+    } catch {
+      setError("删除失败，请重试");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <MobileScroll className="app-screen confirm-page">
+      <main className="confirm-content">
+        <StoredImage image={storedQuestion?.image ?? question.image} alt="原题图片" className="review-image" />
+        <label className="text-field question-preview">
+          <span>题目文字</span>
+          <KeyboardTextarea aria-label="题目文字" value={prompt} disabled={controlsDisabled} onChange={(event) => {
+            clearFeedback();
+            setPrompt(event.target.value);
+          }} rows={5} />
+        </label>
+        <ClassificationField field="target" label="学习目标" presets={targetChoices} value={target} disabled={controlsDisabled} onChange={(value) => { clearFeedback(); setTarget(value); }} />
+        <ClassificationField field="subject" label="科目" presets={subjectChoices} value={subject} disabled={controlsDisabled} onChange={(value) => { clearFeedback(); setSubject(value); }} />
+        <section className="form-section" aria-labelledby="detail-question-type-label">
+          <h3 id="detail-question-type-label">题型</h3>
+          <div className="choice-row">
+            {questionTypes.map((choice) => (
+              <button key={choice} type="button" className="choice-chip" aria-pressed={questionType === choice} disabled={controlsDisabled} onClick={() => {
+                clearFeedback();
+                setQuestionType(choice);
+              }}>{choice}</button>
+            ))}
+          </div>
+        </section>
+        <label className="text-field">
+          <span>正确答案</span>
+          <KeyboardTextarea aria-label="正确答案" value={answer} disabled={controlsDisabled} onChange={(event) => {
+            clearFeedback();
+            setAnswer(event.target.value);
+          }} rows={2} />
+        </label>
+        <label className="text-field">
+          <span>个人笔记</span>
+          <KeyboardTextarea value={note} disabled={controlsDisabled} onChange={(event) => {
+            clearFeedback();
+            setNote(event.target.value);
+          }} placeholder="记录错误原因或解题提醒" rows={3} />
+        </label>
+        {status ? <p className="recognition-status" role="status">{status}</p> : null}
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <button className="primary-button" type="button" disabled={controlsDisabled} onClick={save}>{busy ? "处理中…" : "保存修改"}</button>
+        <button className="secondary-button delete-question-button" type="button" disabled={controlsDisabled} onClick={remove}>删除错题</button>
+      </main>
+    </MobileScroll>
+  );
+}
+
+function questionScreen(question: StoredQuestion): FlowScreen {
+  return {
+    id: `question-${question.id}`,
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>错题详情</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: () => <QuestionDetail question={question} />,
+  };
+}
+
+function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onSaved }: { flow: FlowControls; image: File | null; recognizedText: string; manual: boolean; emptyResult: boolean; onSaved?: () => void }) {
+  const { saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
+  const currentFlow = useFlow();
+  const editorKey = useRef(flow.current.key).current;
+  const stillEditing = useRef(false);
+  stillEditing.current = currentFlow.current.key === editorKey;
+  const savingRef = useRef(false);
+  const [prompt, setPrompt] = useState(recognizedText);
+  const [questionType, setQuestionType] = useState(() => classifyQuestion(recognizedText).questionType);
+  const [answer, setAnswer] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    if (savingRef.current || !stillEditing.current) return;
+    if (!prompt.trim()) {
+      setError("请填写题目文字");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    const question: StoredQuestion = {
+      id: crypto.randomUUID(),
+      prompt: prompt.trim(),
+      answer: answer.trim(),
+      target: UNCATEGORIZED,
+      subject: UNCATEGORIZED,
+      questionType,
+      note: note.trim(),
+      createdAt: new Date().toISOString(),
+      image: image ?? new Blob(),
+    };
+    try {
+      await saveQuestion(question);
+      if (!stillEditing.current) return;
+      if (onSaved) onSaved();
+      else flow.pop();
+    } catch {
+      setError("保存失败，请重试");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <MobileScroll className="app-screen confirm-page">
+      <main className="confirm-content">
+        <div className={`recognition-status${manual ? " recognition-status-manual" : ""}`} role="status">
+          {manual ? <FileTextIcon aria-hidden="true" /> : <CheckIcon aria-hidden="true" />}
+          <span>{emptyResult ? "未识别到清晰文字，请手动录入" : manual ? "等待手动录入" : "识别完成"}</span>
+        </div>
+        <label className="text-field question-preview">
+          <span>{image ? "识别结果" : "题目文字"}</span>
+          <KeyboardTextarea aria-label="识别结果" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="输入或修正识别出的题目文字" rows={5} />
+        </label>
+        <p>保存后先放进「待分类」，可在错题详情中修改分类。</p>
+        <section className="form-section" aria-labelledby="question-type-label">
+          <h3 id="question-type-label">题型</h3>
+          <div className="choice-row">
+            {questionTypes.map((choice) => (
+              <button key={choice} type="button" className="choice-chip" aria-pressed={questionType === choice} onClick={() => setQuestionType(choice)}>{choice}</button>
+            ))}
+          </div>
+        </section>
+        <label className="text-field">
+          <span>正确答案</span>
+          <KeyboardTextarea aria-label="正确答案" value={answer} onChange={(event) => setAnswer(event.target.value)} rows={2} />
+        </label>
+        <label className="text-field">
+          <span>个人笔记</span>
+          <KeyboardTextarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="记录错误原因或解题提醒" rows={3} />
+        </label>
+        {loadError ? (
+          <div>
+            <p className="form-error" role="alert">{loadError}</p>
+            <button className="secondary-button" type="button" onClick={retryQuestionLoad}>重试加载题库</button>
+          </div>
+        ) : null}
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <button className="primary-button" type="button" aria-label="保存错题" disabled={saving || loadState !== "ready"} onClick={save}>{saving ? "保存中…" : "保存错题"}</button>
+      </main>
+    </MobileScroll>
+  );
+}
+
+function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false, onSaved?: () => void): FlowScreen {
+  return {
+    id: "confirm",
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>确认错题</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: (flow) => <ConfirmQuestion flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
+  };
+}
+
+type ScanTask = { abort: () => void };
+
+function imageSelectionError(files: File[]): string {
+  if (files.some((file) => !file.type.startsWith("image/"))) return "请选择图片文件";
+  if (files.some((file) => file.size > MAX_IMAGE_BYTES)) return "图片不能超过 10 MB";
+  return "";
+}
+
+function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: ScanTask; initialImages: File[] }) {
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const galleryInput = useRef<HTMLInputElement>(null);
+  const [images, setImages] = useState(() => imageSelectionError(initialImages) ? [] : initialImages);
+  const image = images[0];
+  const [preview, setPreview] = useState("");
+  const [progress, setProgress] = useState<OcrProgress | null>(null);
+  const [error, setError] = useState(() => imageSelectionError(initialImages));
+  const [recognizing, setRecognizing] = useState(false);
+  const photo = useRef<HTMLImageElement>(null);
+  const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [crop, setCrop] = useState<Crop | null>(null);
+  const cropGesture = useRef<{ pointerId: number; initial: Crop | null; start: CropPoint; drag: CropDrag } | null>(null);
+  type PreparedOcr = ReturnType<typeof import("./ocr").prepareQuestionOcr>;
+  const preparedOcr = useRef<Promise<PreparedOcr> | null>(null);
+  const recognitionId = useRef(0);
+  const recognitionController = useRef<AbortController | null>(null);
+
+  const abortRecognition = useCallback(() => {
+    recognitionId.current += 1;
+    recognitionController.current?.abort();
+    recognitionController.current = null;
+    const preparation = preparedOcr.current;
+    preparedOcr.current = null;
+    if (preparation) void preparation.then((session) => session.dispose()).catch(() => {});
+  }, []);
+
+  const prepareOcr = useCallback(() => {
+    if (!preparedOcr.current) {
+      const preparation: Promise<PreparedOcr> = import("./ocr").then(({ prepareQuestionOcr }) => {
+        if (preparedOcr.current !== preparation) throw new DOMException("OCR aborted", "AbortError");
+        return prepareQuestionOcr((next) => {
+          if (preparedOcr.current === preparation) setProgress(next);
+        });
+      });
+      preparedOcr.current = preparation;
+      void preparation.catch(() => {});
+    }
+    return preparedOcr.current;
+  }, []);
+
+  useEffect(() => {
+    setRecognizing(false);
+    if (image && flow.current.id === "scan") void prepareOcr();
+    return abortRecognition;
+  }, [image, flow.current.id, prepareOcr, abortRecognition]);
+
+  useEffect(() => {
+    task.abort = abortRecognition;
+    return () => {
+      abortRecognition();
+      task.abort = () => {};
+    };
+  }, [abortRecognition, task]);
+
+  useEffect(() => {
+    setCrop(null);
+    setDimensions(null);
+    cropGesture.current = null;
+    if (!image) {
+      setPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
+
+  const cropPoint = (event: PointerEvent): CropPoint => {
+    const box = photo.current!.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)), y: Math.max(0, Math.min(1, (event.clientY - box.top) / box.height)) };
+  };
+
+  const startCrop = (event: PointerEvent<HTMLDivElement>) => {
+    if (recognizing || !dimensions || !photo.current || (event.pointerType === "mouse" && event.button !== 0) || cropGesture.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = (event.target as HTMLElement).closest<HTMLElement>("[data-crop-drag]")?.dataset.cropDrag as CropDrag | undefined;
+    cropGesture.current = { pointerId: event.pointerId, initial: crop, start: cropPoint(event), drag: handle ?? "new" };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveCrop = (event: PointerEvent<HTMLDivElement>) => {
+    const gesture = cropGesture.current;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setCrop(adjustCrop(gesture.initial, gesture.start, cropPoint(event), gesture.drag));
+  };
+
+  const endCrop = (event: PointerEvent<HTMLDivElement>) => {
+    if (cropGesture.current?.pointerId !== event.pointerId) return;
+    cropGesture.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
+  const keyboardCrop = (event: KeyboardEvent<HTMLButtonElement>, drag: CropDrag) => {
+    const delta = ({ ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] } as Record<string, number[]>)[event.key];
+    if (!delta || recognizing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const initial = crop ?? { left: 0, top: 0, right: 1, bottom: 1 };
+    const start = { x: drag.endsWith("e") ? initial.right : initial.left, y: drag.startsWith("s") ? initial.bottom : initial.top };
+    setCrop(adjustCrop(initial, start, { x: start.x + delta[0], y: start.y + delta[1] }, drag));
+  };
+
+  const selectImage = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!selected.length) return;
+    const selectionError = imageSelectionError(selected);
+    if (!selectionError) setImages(selected);
+    setError(selectionError);
+    setProgress(null);
+  };
+
+  const openEditor = (file: File, text: string, manual: boolean, emptyResult = false) => {
+    flow.push(confirmScreen(file, text, manual, emptyResult, () => {
+      setImages(images.slice(1));
+      setProgress(null);
+      flow.pop();
+      if (images.length === 1) flow.pop();
+    }));
+  };
+
+  const startRecognition = async () => {
+    if (!image) return;
+    const requestId = recognitionId.current + 1;
+    recognitionId.current = requestId;
+    const controller = new AbortController();
+    recognitionController.current = controller;
+    setRecognizing(true);
+    setError("");
+    setProgress({ status: "准备识别", progress: 0 });
+    try {
+      if (!photo.current) throw new Error("图片还未加载完成");
+      const selectedImage = await cropQuestionImage(photo.current, crop, image);
+      if (requestId !== recognitionId.current) return;
+      const session = await prepareOcr();
+      const text = await session.recognize(selectedImage, controller.signal);
+      if (requestId !== recognitionId.current) return;
+      openEditor(image, text, !text, !text);
+    } catch (reason) {
+      if (requestId !== recognitionId.current || (reason instanceof DOMException && reason.name === "AbortError")) return;
+      setError("识别失败，请重试或手动录入");
+    } finally {
+      if (requestId === recognitionId.current) {
+        const preparation = preparedOcr.current;
+        preparedOcr.current = null;
+        if (preparation) void preparation.then((session) => session.dispose()).catch(() => {});
+        recognitionController.current = null;
+        setRecognizing(false);
+      }
+    }
+  };
+
+  return (
+    <MobileScroll className="app-screen scan-page">
+      <main className="scan-content">
+        <input ref={cameraInput} className="scan-input" data-testid="camera-input" type="file" accept="image/*" capture="environment" onChange={selectImage} />
+        <input ref={galleryInput} className="scan-input" data-testid="gallery-input" type="file" accept="image/*" multiple onChange={selectImage} />
+        <section className="scan-guide" aria-label="拍照区域">
+          {preview ? <>
+            <div className="scan-crop-surface" data-testid="crop-surface" data-scroll-drag="ignore"
+              style={{ width: dimensions ? `min(100%, ${430 * dimensions.width / dimensions.height}px)` : "100%" }}
+              onPointerDown={startCrop} onPointerMove={moveCrop} onPointerUp={endCrop} onPointerCancel={endCrop}
+              onTouchStart={(event) => event.stopPropagation()} onTouchMove={(event) => event.stopPropagation()}>
+              <img key={preview} ref={photo} className="scan-preview" src={preview} alt="待识别题目" draggable={false}
+                onLoad={(event) => setDimensions({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+                onError={() => setError("图片无法打开，请重新选择或手动录入")} />
+              {dimensions ? <div className="scan-crop-selection" data-testid="crop-selection" style={{
+                left: `${(crop?.left ?? 0) * 100}%`, top: `${(crop?.top ?? 0) * 100}%`,
+                width: `${((crop?.right ?? 1) - (crop?.left ?? 0)) * 100}%`, height: `${((crop?.bottom ?? 1) - (crop?.top ?? 0)) * 100}%`,
+              }}>
+                {crop ? <button type="button" className="scan-crop-move" data-crop-drag="move" aria-label="移动题目选区"
+                  disabled={recognizing} onKeyDown={(event) => keyboardCrop(event, "move")} /> : null}
+                {([['nw', '左上'], ['ne', '右上'], ['sw', '左下'], ['se', '右下']] as const).map(([corner, label]) => <button
+                  key={corner} type="button" className={`scan-crop-handle scan-crop-${corner}`} data-crop-drag={corner}
+                  aria-label={`调整选区${label}角`} disabled={recognizing} onKeyDown={(event) => keyboardCrop(event, corner)} />)}
+              </div> : null}
+            </div>
+            <p className="scan-crop-hint">拖动框选题目，拖四角调整范围。只识别选区，保存时保留完整原图。</p>
+            <p className="scan-crop-keyboard">键盘可用 Tab 选中四角或选区，再用方向键调整。</p>
+            <button className="scan-crop-reset" type="button" aria-pressed={!crop} disabled={recognizing} onClick={() => setCrop(null)}>使用整张图</button>
+          </> : (
+            <><CameraIcon aria-hidden="true" /><h2>将整道题放入画面</h2><p>请保持页面平整、文字清晰，图片与公式会随原题一起保留。</p></>
+          )}
+        </section>
+        {images.length > 1 ? <p className="scan-progress">本批还有 {images.length} 张，保存后继续下一张</p> : null}
+        {error ? <p className="form-error scan-error" role="alert">{error}</p> : null}
+        {progress ? <div className="scan-progress" role="status"><span>{progress.status}</span><strong>{Math.round(progress.progress * 100)}%</strong></div> : null}
+        <div className="scan-source-actions">
+          <button className="scan-action" type="button" disabled={recognizing} onClick={() => cameraInput.current?.click()}><CameraIcon aria-hidden="true" /><span>拍照</span></button>
+          <button className="scan-action" type="button" disabled={recognizing} onClick={() => galleryInput.current?.click()}><FileTextIcon aria-hidden="true" /><span>从相册选择</span></button>
+        </div>
+        {image ? (
+          <div className="scan-actions">
+            <button className="secondary-button" type="button" disabled={recognizing} onClick={() => openEditor(image, "", true)}>手动录入</button>
+            <button className="primary-button" type="button" disabled={recognizing} onClick={startRecognition}>{recognizing ? "识别中…" : "开始识别"}</button>
+          </div>
+        ) : null}
+      </main>
+    </MobileScroll>
+  );
+}
+
+function scanScreen(initialImages: File[] = []): FlowScreen {
+  const task: ScanTask = { abort: () => {} };
+  return {
+    id: "scan",
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-dark">
+        <button type="button" className="back-button" aria-label="返回" onClick={() => {
+          task.abort();
+          flow.pop();
+        }}><ChevronLeftIcon /></button>
+        <h1>拍照录入</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: (flow) => <ScanView flow={flow} task={task} initialImages={initialImages} />,
+  };
+}
+
+function DataManagement() {
+  const { questions, loadState, loadError, pendingQuestionIds, dataMutationPending, importQuestionBatch, clearAllQuestions } = useWrongbook();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [backupFile, setBackupFile] = useState<File | null>(null);
+  const controlsDisabled = busy || loadState !== "ready" || pendingQuestionIds.size > 0 || dataMutationPending;
+
+  useEffect(() => {
+    setBackupFile(null);
+  }, [questions]);
+
+  const clearFeedback = () => {
+    setStatus("");
+    setError("");
+  };
+
+  const generateBackup = async () => {
+    if (controlsDisabled || !window.confirm("备份包含原题照片和个人笔记，且未加密。继续生成吗？")) return;
+    clearFeedback();
+    setBackupFile(null);
+    setBusy(true);
+    try {
+      const blob = await createBackupBlob(questions);
+      const date = new Date().toISOString().slice(0, 10);
+      setBackupFile(new File([blob], `ticang-${date}.ticang.json`, { type: "application/json" }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "备份生成失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shareBackup = async () => {
+    if (controlsDisabled || !backupFile) return;
+    clearFeedback();
+    setBusy(true);
+    const shareData = { files: [backupFile], title: "题仓完整备份" };
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const { uri } = await Filesystem.writeFile({
+          path: backupFile.name,
+          data: await backupFile.text(),
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+        });
+        await Share.share({
+          files: [uri],
+          title: "题仓完整备份",
+          dialogTitle: "分享或保存题仓备份",
+        });
+      } else if (navigator.share && (!navigator.canShare || navigator.canShare(shareData))) {
+        await navigator.share(shareData);
+      } else {
+        const url = URL.createObjectURL(backupFile);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = backupFile.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+      setStatus("备份已导出");
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === "AbortError") return;
+      setError(reason instanceof Error ? reason.message : "备份导出失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importBackup = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || controlsDisabled) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const incoming = await parseBackupFile(file);
+      const { added, skipped } = await importQuestionBatch(incoming);
+      setStatus(`导入完成：新增 ${added} 道，跳过 ${skipped} 道`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "备份导入失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearAll = async () => {
+    if (controlsDisabled || !window.confirm("确定要清空全部题库吗？")) return;
+    if (!window.confirm(`将永久删除 ${questions.length} 道错题，此操作无法撤销。继续吗？`)) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      await clearAllQuestions();
+      setStatus("题库已清空");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "清空题库失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <MobileScroll className="app-screen detail-page">
+      <main className="detail-content">
+        <div className="detail-summary">
+          <span>{loadState === "ready" ? `当前共 ${questions.length} 道错题` : "题库数据尚未就绪"}</span>
+          <p>完整备份包含原题照片和个人笔记，文件未加密，请妥善保管。</p>
+        </div>
+        <input ref={fileInput} className="scan-input" data-testid="backup-input" type="file" accept=".json,application/json" onChange={importBackup} />
+        <div className="management-actions">
+          <button className="primary-button" type="button" disabled={controlsDisabled} onClick={generateBackup}>生成完整备份</button>
+          <button className="secondary-button" type="button" disabled={controlsDisabled || !backupFile} onClick={shareBackup}>分享或下载</button>
+          <button className="secondary-button" type="button" disabled={controlsDisabled} onClick={() => fileInput.current?.click()}>导入备份</button>
+          <button className="danger-button" type="button" disabled={controlsDisabled} onClick={clearAll}>清空全部题库</button>
+        </div>
+        {status || backupFile ? <p className="recognition-status" role="status">{status || "完整备份已生成，可点击“分享或下载”"}</p> : null}
+        {loadError || error ? <p className="form-error" role="alert">{loadError || error}</p> : null}
+      </main>
+    </MobileScroll>
+  );
+}
+
+function dataManagementScreen(): FlowScreen {
+  return {
+    id: "data-management",
+    headerHeight: 54,
+    header: (flow) => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>数据管理</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: () => <DataManagement />,
+  };
+}
+
+const mottos = [
+  "错过的题，是下一次得分的伏笔。", "今天多弄懂一道，考场上就少慌一分。", "不怕慢，就怕站——先把今天这几道清掉。",
+  "复习不是重复，是把模糊一点点变清楚。", "你整理的不只是错题，是自己的节奏。", "每一道重做的题，都在悄悄替你提分。",
+  "先啃最容易错的，进步最明显。", "把不会的变会，比刷一百道会的更值。", "别跟别人比进度，跟昨天的自己比。",
+  "做完再休息，心里不欠账。", "题目会忘，方法不会——记思路，不死记答案。", "小步快跑，今天的几道就是今天的胜利。",
+];
+const randomMotto = () => mottos[Math.floor(Math.random() * mottos.length)];
+const greeting = (hour: number) => hour < 6 || hour >= 23 ? "夜深了" : hour < 11 ? "早上好" : hour < 13 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+const tabs = [
+  { id: "home", label: "题库", icon: "book" }, { id: "review", label: "复习", icon: "review" },
+  { id: "stats", label: "数据", icon: "stats" }, { id: "me", label: "我的", icon: "me" },
+] as const;
+const categoryColors: Record<LibraryGroup["icon"], string> = {
+  sigma: "blue", briefcase: "teal", book: "amber", cap: "green", inbox: "coral", grid: "plain",
+};
+function QuestionTag({ question }: { question: StoredQuestion }) {
+  const { target, subject } = question;
+  const color = target === UNCATEGORIZED || subject === UNCATEGORIZED || target === "高中课程"
+    ? "amber" : target === "公务员考试" || subject.includes("英语") ? "teal" : "blue";
+  return <span className={`tag ${color}`}>{[...new Set([target, subject])].filter(Boolean).join(" · ")}</span>;
+}
+
+const percent = (part: number, total: number) => total ? Math.round(part * 100 / total) : 0;
+const calendarDay = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+
+function groupData(questions: readonly StoredQuestion[], id: string, now: Date) {
+  const items = questionsForGroup(questions, id);
+  return {
+    items,
+    due: items.filter((q) => isDue(q, now)).length,
+    master: masteryOf(items, now),
+    updated: formatStudyDate(items.map((q) => q.updatedAt ?? q.createdAt).sort().at(-1), now),
+  };
+}
+
+function ProgressBar({ value, coral = false }: { value: number; coral?: boolean }) {
+  return <span className="bar" aria-label={coral ? "待处理" : `掌握率 ${value}%`}><i className={coral ? "coral-fill" : value >= 70 ? "g" : ""} style={{ width: `${coral ? 100 : value}%`, ...(coral ? { background: "var(--coral)" } : {}) }} /></span>;
+}
+
+function QuestionCard({ question, now, open }: { question: StoredQuestion; now: Date; open: () => void }) {
+  const state = questionStatus(question, now);
+  return <button type="button" className="q-card" onClick={open}>
+    <span className="q-meta"><QuestionTag question={question} /><span className="q-time num">{formatStudyDate(question.updatedAt ?? question.createdAt, now)}</span></span>
+    <span className="q-text">{question.prompt}</span>
+    <span className="q-foot"><span className={`status ${state}`}>{state === "good" ? "已掌握" : state === "mid" ? "有点模糊" : "还没掌握"}</span><span className="redo">查看错题</span></span>
+  </button>;
+}
+
+function OverlayHeader({ title, subtitle, review, close }: { title: string; subtitle: string; review: boolean; close: () => void }) {
+  const { pendingQuestionIds } = useWrongbook();
+  return <div className="ticang-route ov-head">
+    <button type="button" className="back" aria-label={review ? "退出复习" : "返回"} disabled={review && pendingQuestionIds.size > 0} onClick={close}>{review ? <Cross2Icon /> : <ChevronLeftIcon />}</button>
+    <div><h2>{title}</h2><div className="sub">{subtitle}</div></div>
+  </div>;
+}
+
+function overlayScreen(id: string, title: string, subtitle: string, render: (flow: FlowControls) => ReactNode): FlowScreen {
+  return {
+    id, headerHeight: 78,
+    header: (flow) => <OverlayHeader title={title} subtitle={subtitle} review={id === "today-review"} close={flow.pop} />,
+    render: (flow) => <MobileScroll className="ticang-route ov-body">{render(flow)}</MobileScroll>,
+  };
+}
+
+function CategoryDetail({ group, flow }: { group: LibraryGroup; flow: FlowControls }) {
+  const { questions } = useWrongbook();
+  const now = new Date();
+  const { items, due, master } = groupData(questions, group.id, now);
+  return <>
+    <div className="stat-strip">{[[items.length, "题目总数", ""], [due, "待复习", "coral"], [`${master}%`, "掌握率", "green"]].map(([value, label, color]) =>
+      <div className="stat-cell" key={label}><b className={`num ${color}`}>{value}</b><span>{label}</span></div>)}</div>
+    {!items.length && <p className="empty-note">这个题库暂时是空的</p>}
+    {items.map((q) => <QuestionCard key={q.id} question={q} now={now} open={() => flow.push(questionScreen(q))} />)}
+    <div className="quick-row"><button type="button" className="quick" onClick={() => flow.push(libraryScreen(group))}><MagnifyingGlassIcon />搜索与练习</button></div>
+  </>;
+}
+
+function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () => void }) {
+  const { questions, editQuestion, showToast } = useWrongbook();
+  const [ids, setIds] = useState(initialIds);
+  const [index, setIndex] = useState(0);
+  const [answer, setAnswer] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const writing = useRef(false);
+  const q = questions.find((item) => item.id === ids[index]);
+  const now = new Date();
+  const grade = async (mastered: boolean) => {
+    if (!q || writing.current || !answer) return;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const next = reviewQuestion(q, mastered, new Date());
+      if (next !== q) {
+        await editQuestion(next);
+      }
+      setAnswer(false);
+      setIndex((n) => n + 1);
+    } catch {
+      const message = "自评未保存，请重试。";
+      setError(message);
+      showToast(message);
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+  if (!q) {
+    const { due, todayDone, todaySelfMastered } = studyMetrics(questions, now);
+    if (due.length) return <div className="rev-done show">
+      <h3>本轮复习结束</h3>
+      <p>今天还有 {due.length} 道到期错题。</p>
+      <button type="button" className="btn-review" onClick={() => {
+        setIds(due.map(({ id }) => id));
+        setIndex(0);
+      }}>继续复习</button>
+    </div>;
+    return <div className="rev-done show">
+      <div className="big"><CheckIcon /></div><h3>今日复习完成</h3>
+      <p>{todayDone} 道全部过了一遍，其中 <b>{todaySelfMastered} 道</b>自评已掌握，{todayDone - todaySelfMastered} 道明天再出现。</p>
+      <button type="button" className="btn-review" onClick={finish}>回到首页</button>
+    </div>;
+  }
+  return <>
+    <div className="rev-progress"><span className="track"><i style={{ width: `${percent(index, ids.length)}%` }} /></span><span className="num">{index + 1} / {ids.length}</span></div>
+    <div className="flash">
+      <div className="q-meta"><QuestionTag question={q} /><span className="q-time num">已错 {wrongCount(q, now)} 次</span></div>
+      <p className="q-text">{q.prompt}</p>
+      {q.image.size > 0 && <StoredImage image={q.image} alt="原题图片" className="review-image" />}
+      {answer ? <div className="answer show"><span className="a-label">参考答案</span><p>{q.answer || "未填写参考答案"}</p></div>
+        : <div className="btn-answer"><button type="button" onClick={() => setAnswer(true)}>显示答案</button></div>}
+    </div>
+    {answer && <div className="grade-row show"><button type="button" className="grade again" disabled={busy} onClick={() => void grade(false)}>还没掌握</button>
+      <button type="button" className="grade ok" disabled={busy} onClick={() => void grade(true)}>已掌握</button></div>}
+    {error && <p role="alert">{error}</p>}
+  </>;
+}
+
+function TodayCard({ metrics, now, review, start }: { metrics: ReturnType<typeof studyMetrics>; now: Date; review: boolean; start: () => void }) {
+  const n = metrics.due.length;
+  const pct = percent(metrics.todayDone, metrics.todayTotal);
+  const sources = [...new Set(metrics.due.map((q) => q.target))].join("、");
+  const weak = metrics.due.filter((q) => wrongCount(q, now) >= 3).length;
+  return <div className="today">
+    {!review && <div className="ring-wrap" aria-label="今日复习进度">
+      <svg width="84" height="84" viewBox="0 0 84 84" aria-hidden="true">
+        <circle className="ring-bg" cx="42" cy="42" r="36" fill="none" strokeWidth="7" />
+        <circle className="ring-fg" cx="42" cy="42" r="36" fill="none" strokeWidth="7" strokeDasharray="226.2" strokeDashoffset={226.2 * (1 - pct / 100)} />
+      </svg><div className="ring-label"><b className="num">{pct}%</b><small>今日进度</small></div>
+    </div>}
+    <div className="t-info"><h2>{review ? `今日待复习 · ${n} 道` : "今日复习"}</h2>
+      <p>{n > 0 ? review ? `来自${sources}，含 ${weak} 道「总错」题。` : <>还有 <b className="num">{n} 道</b>到期错题等你巩固，做完今天就清零。</>
+        : metrics.todayDone ? "今天的复习全部完成，明天见。" : "今天没有到期错题。"}</p>
+      <button type="button" className="btn-review" disabled={!n} onClick={start}>开始复习 <ArrowRightIcon aria-hidden="true" /></button>
+    </div>
+  </div>;
+}
+
+function StudyChart({ chart, goal }: { chart: ReturnType<typeof studyMetrics>["chart"]; goal: number }) {
+  const max = Math.max(1, goal, ...chart.map((d) => d.count));
+  const y = (count: number) => 136 - count * 107 / max;
+  return <svg className="chart num" viewBox="0 0 320 168" role="img" aria-label={chart.map((d) => `${d.label}：${d.count} 道`).join("，")}>
+    <path d="M0 136H320" stroke="var(--line)" />
+    {goal > 0 && <><path d={`M0 ${y(goal)}H320`} stroke="var(--accent)" opacity=".55" strokeDasharray="5 4" /><text x="319" y="17" textAnchor="end" fontSize="10" fill="var(--accent)">目标 {goal}</text></>}
+    {chart.map((d, i) => {
+      const height = 136 - y(d.count);
+      const inside = height >= 20;
+      return <g key={i}>
+      <rect x={i * 45 + 10} y={y(d.count)} width="25" height={height} rx="5" fill="var(--accent)" opacity={d.today ? 1 : [.45, .65, .45, .8, .65, 1][i]} />
+      {d.today && goal > d.count && <rect x={i * 45 + 10} y={y(goal)} width="25" height={136 - y(goal)} rx="5" fill="none" stroke="var(--accent)" strokeDasharray="4 3" />}
+      <text x={i * 45 + 22.5} y={y(d.count) + (inside ? 14 : -5)} textAnchor="middle" fontSize="10" fontWeight="700" fill={inside ? "var(--ticang-on-accent)" : "var(--ink-2)"}>{d.count}</text>
+      <text x={i * 45 + 22.5} y="155" textAnchor="middle" fontSize="10" fill="var(--ink-2)">{d.label}</text>
+      </g>;
+    })}
+  </svg>;
+}
+
+function readProfile(): { name: string; goal: number } {
+  try {
+    const data = JSON.parse(localStorage.getItem("ticang.profile") ?? "{}");
+    return { name: typeof data.name === "string" ? data.name : "", goal: Number.isInteger(data.goal) && data.goal > 0 && data.goal <= 500 ? Number(data.goal) : 0 };
+  } catch { return { name: "", goal: 0 }; }
+}
+
+function HomeView({ flow }: { flow: FlowControls }) {
+  const { questions, loadError, loadState, retryQuestionLoad, toast } = useWrongbook();
+  const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("home");
+  const [query, setQuery] = useState("");
+  const [motto, setMotto] = useState(randomMotto);
+  const [profile, setProfile] = useState(readProfile);
+  const [sheet, setSheet] = useState(false);
+  const [, setClock] = useState(() => new Date());
+  const now = new Date();
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const albumInput = useRef<HTMLInputElement>(null);
+  const keyboard = useKeyboard();
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const metrics = studyMetrics(questions, now);
+  const groups = libraryGroupsWithCounts(questions);
+  const subjects = groups.filter(({ id }) => id !== "uncategorized" && id !== "all");
+  const shown = groups.filter(({ title }) => title.includes(query.trim()));
+  const name = profile.name.trim() || "题仓用户";
+  const avatar = Array.from(name)[0];
+  const oldest = questions.at(-1);
+  const studyDays = oldest ? Math.max(1, (calendarDay(now) - calendarDay(new Date(oldest.createdAt))) / 86_400_000 + 1) : 0;
+  const selectTab = (next: typeof tab) => {
+    keyboard.hide();
+    if (next === "home" && tab !== "home") setMotto(randomMotto());
+    setTab(next);
+  };
+  const openSheet = () => { keyboard.hide(); setSheet(true); };
+  const selectImages = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (files.length) flow.push(scanScreen(files));
+  };
+  const openCategory = (group: LibraryGroup) => flow.push(overlayScreen("category-detail", group.title,
+    group.id === "uncategorized" ? "拍照录入后还没归类的题目" : "按目标与科目整理",
+    (controls) => <CategoryDetail flow={controls} group={group} />));
+  const start = () => {
+    if (loadState !== "ready" || !metrics.due.length) return;
+    const ids = metrics.due.map(({ id }) => id);
+    flow.push(overlayScreen("today-review", "今日复习", "先自己想一遍，再看答案自评",
+      (controls) => <TodaySession ids={ids} finish={() => { selectTab("home"); controls.pop(); }} />));
+  };
+  const setProfileField = (next: typeof profile) => {
+    setProfile(next);
+    try { localStorage.setItem("ticang.profile", JSON.stringify(next)); } catch { /* keep editable in memory */ }
+  };
+  const openQuestionGroup = (question: StoredQuestion) => {
+    const group = questionsForGroup([question], "uncategorized").length
+      ? groups.find(({ id }) => id === "uncategorized")
+      : subjects.find(({ title }) => title === normalizeClassification(question.target));
+    if (group) openCategory(group);
+  };
+  const questionCards = (items: StoredQuestion[], empty: string) => items.length
+    ? items.map((q) => <QuestionCard key={q.id} question={q} now={now} open={() => openQuestionGroup(q)} />)
+    : <p className="empty-note">{empty}</p>;
+  return <div className="ticang" inert={flow.current.id !== "home"}>
+    <input ref={cameraInput} className="scan-input" data-testid="home-camera-input" type="file" accept="image/*" capture="environment" onChange={selectImages} />
+    <input ref={albumInput} className="scan-input" data-testid="home-gallery-input" type="file" accept="image/*" multiple onChange={selectImages} />
+    <MobileScroll key={tab} className="views">
+      <main className="view active" data-view={tab} onBlur={(event) => {
+        if (event.target instanceof HTMLInputElement && !(event.relatedTarget instanceof HTMLInputElement)) keyboard.hide();
+      }}>
+      {loadError && <p role="alert">{loadError} <button type="button" onClick={retryQuestionLoad}>重试</button></p>}
+      {loadState === "loading" && <p role="status">正在加载本地题库…</p>}
+      {tab === "home" && <>
+        <div className="home-head"><div><h1>{greeting(now.getHours())}，{name}</h1><p className="motto">{motto}</p></div><div className="avatar" aria-hidden="true">{avatar}</div></div>
+        <TodayCard metrics={metrics} now={now} review={false} start={start} />
+        <button type="button" className="capture" onClick={openSheet}>
+          <span className="cam"><StudyIcon name="camera" /></span><span><span className="capture-title">拍照录入</span><span className="capture-description">拍照后框选要识别的题目，确认后先存入待分类</span></span><span className="go"><ChevronRightIcon /></span>
+        </button>
+        <div className="quick-row"><button type="button" className="quick" onClick={openSheet}><ImageIcon />相册导入</button>
+          <button type="button" className="quick" onClick={() => flow.push(confirmScreen(null, "", true))}><Pencil1Icon />手动录入</button></div>
+        <label className="search"><MagnifyingGlassIcon /><KeyboardInput aria-label="搜索题库" placeholder="搜索题库或题目关键词" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+        <div className="sec-head"><h2>我的题库</h2><span className="more num">共 {questions.length} 道</span></div>
+        <div className="cat-list">{shown.map((group) => {
+          const stats = groupData(questions, group.id, now);
+          const pending = group.id === "uncategorized";
+          return <button type="button" key={group.id} className="cat" aria-label={group.title} onClick={() => openCategory(group)}>
+            <span className={`ic ${categoryColors[group.icon]}`}><StudyIcon name={group.icon} /></span>
+            <span className="c-main"><span className="c-top"><span className="c-name">{group.title}</span>{pending && <span className="badge num">{stats.items.length} 待处理</span>}</span>
+              <span className="c-sub num"><span>{stats.items.length} 道题</span><span className={stats.due ? "due" : ""}>{stats.due ? `待复习 ${stats.due}` : "无待复习"}</span><span>{stats.updated ? `${stats.updated}更新` : "暂无更新"}</span></span>
+              <ProgressBar value={stats.master} coral={pending} /></span><ChevronRightIcon className="chev" />
+          </button>;
+        })}</div>
+        {!shown.length && <p className="empty-note">没有找到匹配的题库</p>}
+        <div className="sec-head"><h2>最近录入</h2><span className="more">按时间排序</span></div>
+        {questionCards(questions.slice(0, 3), "还没有录入错题")}
+      </>}
+      {tab === "review" && <>
+        <div className="page-head"><h1>复习</h1><p>按到期时间复习，少量多次效果更好。</p></div>
+        <TodayCard metrics={metrics} now={now} review start={start} />
+        <div className="sec-head"><h2>复习计划</h2></div>
+        <div className="cat-list">{[
+          { label: "明天到期", count: metrics.tomorrow, Icon: ClockIcon, color: "coral" },
+          { label: "本周内到期", count: metrics.weekDue, Icon: CalendarIcon, color: "amber" },
+          { label: "已掌握", count: metrics.mastered, Icon: CheckCircledIcon, color: "green" },
+        ].map(({ label, count, Icon, color }) =>
+          <div className="cat plan-row" key={label}><span className={`ic ${color}`}><Icon /></span><div className="c-main">
+            <div className="c-top"><span className="c-name">{label}</span></div><div className="c-sub num">{count} 道</div></div></div>)}</div>
+        <div className="sec-head"><h2>总错的题</h2><span className="more">错 3 次以上</span></div>
+        {questionCards(metrics.weak, "暂无反复做错的题")}
+      </>}
+      {tab === "stats" && <>
+        <div className="page-head"><h1>学习数据</h1><p>本周复习节奏和各科掌握情况。</p></div>
+        <div className="kpi-row">{[[questions.length, "累计错题", `本周 +${metrics.weekAdded}`], [`${metrics.mastery}%`, "整体掌握率", metrics.masteryDelta == null ? "暂无上周数据" : `较上周 ${metrics.masteryDelta > 0 ? "+" : ""}${metrics.masteryDelta} 个百分点`], [`${metrics.streak} 天`, "连续复习", "按本地日期统计"]].map(([value, label, detail]) =>
+          <div className="kpi" key={label}><b className="num">{value}</b><span>{label}</span><small className="delta num">{detail}</small></div>)}</div>
+        <section className="panel"><h2>本周复习量</h2><p className="p-sub">近 7 天每日完成数{profile.goal ? ` · 目标 ${profile.goal} 道/天` : ""}</p><StudyChart chart={metrics.chart} goal={profile.goal} /></section>
+        <section className="panel"><h2>各科掌握率</h2><p className="p-sub">与题库分类同步</p>
+          {subjects.map((group) => {
+            const master = masteryOf(questionsForGroup(questions, group.id), now);
+            return <div className="subject-row" key={group.id}><span className="subject-name">{group.title}</span><ProgressBar value={master} /><b className="num">{master}%</b></div>;
+          })}
+        </section>
+      </>}
+      {tab === "me" && <>
+        <div className="page-head"><h1>我的</h1></div>
+        <div className="profile-card"><div className="avatar">{avatar}</div><div><b>{name}</b><span>{studyDays ? `已坚持整理错题 ${studyDays} 天` : "本地个人题库"}</span></div></div>
+        <div className="menu">
+          <button className="menu-row" type="button" onClick={() => flow.push(dataManagementScreen())}><ArchiveIcon /><span>数据管理</span><small className="val">导入、导出与清空</small><ChevronRightIcon className="chev" /></button>
+          <div className="menu-row"><PersonIcon /><label>本地昵称 <KeyboardInput aria-label="本地昵称" maxLength={24} value={profile.name} onChange={(e) => setProfileField({ ...profile, name: e.target.value })} /></label></div>
+          <div className="menu-row"><ClockIcon /><label>每日复习目标 <KeyboardInput aria-label="每日复习目标" type="number" min={0} max={500} value={profile.goal || ""} onChange={(e) => setProfileField({ ...profile, goal: Math.min(500, Math.max(0, Math.floor(Number(e.target.value) || 0))) })} /></label></div>
+          <div className="menu-row"><span>外观</span><small className="val">跟随系统</small></div>
+        </div>
+      </>}
+      </main>
+    </MobileScroll>
+    <nav className="tabbar" aria-label="底部导航">
+      {tabs.map(({ id, label, icon }, i) => <Fragment key={id}>
+        {i === 2 && <div className="tab-fab"><button className="fab" aria-label="拍照录入" type="button" onClick={openSheet}><StudyIcon name="camera" /></button></div>}
+        <button type="button" className={`tab${tab === id ? " on" : ""}`} aria-current={tab === id ? "page" : undefined} onClick={() => selectTab(id)}><StudyIcon name={icon} /><span>{label}</span></button>
+      </Fragment>)}
+    </nav>
+    <Dialog.Root open={sheet} onOpenChange={setSheet}>
+      <Dialog.Overlay className="scrim show" />
+      <Dialog.Content className="sheet show">
+        <div className="grab" /><Dialog.Title asChild><h3>录入错题</h3></Dialog.Title>
+        <Dialog.Description className="s-sub">识别后可改分类，先存进来不会丢</Dialog.Description>
+        <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => cameraInput.current?.click()}><span className="ic blue"><StudyIcon name="camera" /></span><span>拍照录入<small>框选题目，离线识别</small></span></button></Dialog.Close>
+        <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => albumInput.current?.click()}><span className="ic teal"><ImageIcon /></span><span>从相册选择<small>支持一次多选批量导入</small></span></button></Dialog.Close>
+        <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => flow.push(confirmScreen(null, "", true))}><span className="ic amber"><Pencil1Icon /></span><span>手动输入<small>打字或粘贴题目文字</small></span></button></Dialog.Close>
+        <Dialog.Close asChild><button className="sheet-cancel" type="button">取消</button></Dialog.Close>
+      </Dialog.Content>
+    </Dialog.Root>
+    {toast && <div className="toast show" role="status">{toast.startsWith("已录入") && <CheckIcon />}{toast}</div>}
+  </div>;
+}
+
+const homeScreen: FlowScreen = { id: "home", render: (flow) => <HomeView flow={flow} /> };
+
+export default function Prototype() {
+  const [questions, setQuestions] = useState<StoredQuestion[]>([]);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [toast, setToast] = useState("");
+  const toastTimer = useRef<number | undefined>(undefined);
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2400);
+  }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  const pendingQuestionMutations = useRef(new Set<string>());
+  const [pendingQuestionIds, setPendingQuestionIds] = useState<ReadonlySet<string>>(new Set());
+  const dataMutation = useRef(false);
+  const [dataMutationPending, setDataMutationPending] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listQuestions().then((stored) => {
+      if (active) {
+        setQuestions(stored.sort((left, right) => right.createdAt.localeCompare(left.createdAt)));
+        setLoadState("ready");
+      }
+    }).catch(() => {
+      if (active) {
+        setLoadError("本地题库加载失败，请重试");
+        setLoadState("error");
+      }
+    });
+    return () => { active = false; };
+  }, [loadAttempt]);
+
+  const retryQuestionLoad = useCallback(() => {
+    setLoadError("");
+    setLoadState("loading");
+    setLoadAttempt((current) => current + 1);
+  }, []);
+
+  const beginQuestionMutation = useCallback((id: string) => {
+    if (dataMutation.current || pendingQuestionMutations.current.has(id)) return false;
+    pendingQuestionMutations.current.add(id);
+    setPendingQuestionIds(new Set(pendingQuestionMutations.current));
+    return true;
+  }, []);
+  const finishQuestionMutation = useCallback((id: string) => {
+    pendingQuestionMutations.current.delete(id);
+    setPendingQuestionIds(new Set(pendingQuestionMutations.current));
+  }, []);
+  const saveQuestion = useCallback(async (question: StoredQuestion) => {
+    if (loadState !== "ready") throw new Error("请等待题库加载完成");
+    if (!beginQuestionMutation(question.id)) throw new Error("Question mutation already pending");
+    try {
+      await addQuestion(question);
+      setQuestions((current) => [question, ...current]);
+      showToast("已录入 1 道，先放进「待分类」");
+    } finally {
+      finishQuestionMutation(question.id);
+    }
+  }, [beginQuestionMutation, finishQuestionMutation, loadState, showToast]);
+  const editQuestion = useCallback(async (question: StoredQuestion) => {
+    if (!beginQuestionMutation(question.id)) throw new Error("Question mutation already pending");
+    try {
+      await updateQuestion(question);
+      setQuestions((current) => current.map((item) => item.id === question.id ? question : item));
+    } finally {
+      finishQuestionMutation(question.id);
+    }
+  }, [beginQuestionMutation, finishQuestionMutation]);
+  const removeQuestion = useCallback(async (id: string) => {
+    if (!beginQuestionMutation(id)) throw new Error("Question mutation already pending");
+    try {
+      await deleteQuestion(id);
+      setQuestions((current) => current.filter((item) => item.id !== id));
+    } finally {
+      finishQuestionMutation(id);
+    }
+  }, [beginQuestionMutation, finishQuestionMutation]);
+  const beginDataMutation = useCallback(() => {
+    if (dataMutation.current || pendingQuestionMutations.current.size) return false;
+    dataMutation.current = true;
+    setDataMutationPending(true);
+    return true;
+  }, []);
+  const finishDataMutation = useCallback(() => {
+    dataMutation.current = false;
+    setDataMutationPending(false);
+  }, []);
+  const importQuestionBatch = useCallback(async (incoming: readonly StoredQuestion[]) => {
+    if (loadState !== "ready" || !beginDataMutation()) throw new Error("请等待题库加载或正在进行的操作完成");
+    try {
+      const result = await importStoredQuestions(incoming);
+      setQuestions((current) => [...result.added, ...current].sort((left, right) => right.createdAt.localeCompare(left.createdAt)));
+      return { added: result.added.length, skipped: result.skipped };
+    } finally {
+      finishDataMutation();
+    }
+  }, [beginDataMutation, finishDataMutation, loadState]);
+  const clearAllQuestions = useCallback(async () => {
+    if (loadState !== "ready" || !beginDataMutation()) throw new Error("请等待题库加载或正在进行的操作完成");
+    try {
+      await clearStoredQuestions();
+      setQuestions([]);
+    } finally {
+      finishDataMutation();
+    }
+  }, [beginDataMutation, finishDataMutation, loadState]);
+  const session = useMemo(
+    () => ({ questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions }),
+    [questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
+  );
+
+  return <WrongbookContext.Provider value={session}><MotionConfig reducedMotion="user"><FlowStack initial={homeScreen} /></MotionConfig></WrongbookContext.Provider>;
+}
