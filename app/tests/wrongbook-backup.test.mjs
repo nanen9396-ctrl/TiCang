@@ -12,6 +12,8 @@ const question = {
   subject: "线性代数",
   questionType: "证明题",
   note: "复习特征值",
+  workingAnswer: "先求特征多项式",
+  latexNote: String.raw`\det(A-\lambda I)`,
   createdAt: "2026-08-24T00:00:00.000Z",
   image: new Blob([Uint8Array.from([137, 80, 78, 71])], { type: "image/png" }),
 };

@@ -62,6 +62,7 @@ import {
 } from "./wrongbook-store";
 import { dueFirst, filters, reasons, relatedTo, searchHit, tags } from "./search";
 import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import { useOfflineStatus } from "./offline-status";
 import type { OcrDetails } from "./ocr-quality";
 import { solveQuestion } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
@@ -307,6 +308,19 @@ function ResultCard({ q, children, action }: { q: StoredQuestion; children?: Rea
   </article>;
 }
 
+const resultPageSize = 30;
+
+function ResultList<T>({ entries, render }: { entries: T[]; render: (entry: T) => ReactNode }) {
+  const [limit, setLimit] = useState(resultPageSize);
+  return <>
+    {entries.slice(0, limit).map(render)}
+    {entries.length > limit && <button className="secondary-button"
+      onClick={() => setLimit(current => current + resultPageSize)}>
+      加载更多 · 已显示 {limit} / {entries.length} 道
+    </button>}
+  </>;
+}
+
 function Related({ base }: { base: StoredQuestion }) {
   const flow = useFlow();
   const { questions } = useWrongbook();
@@ -314,7 +328,7 @@ function Related({ base }: { base: StoredQuestion }) {
   return <>
     {matches.length ? <button className="primary-button" onClick={() => practice(flow, [base, ...matches.map(m => m.q)])}>
       连同原题组队复习 · {matches.length + 1}</button> : <p>暂无符合规则的同类题</p>}
-    {matches.map(({ q, why }) => <ResultCard key={q.id} q={q}><span>{why}</span></ResultCard>)}
+    <ResultList entries={matches} render={({ q, why }) => <ResultCard key={q.id} q={q}><span>{why}</span></ResultCard>} />
   </>;
 }
 
@@ -351,11 +365,33 @@ function SearchResults({ items, query, change }: { items: StoredQuestion[]; quer
         <button onClick={() => { reset(""); change(""); }}>放宽筛选</button>
         <button onClick={() => reset("今天到期")}>看全部到期</button>
       </div></>}
-    {hits.map(({ q, hit }) => <ResultCard q={q} key={q.id} action={
+    <ResultList key={JSON.stringify([query, filter, subject, stem])} entries={hits} render={({ q, hit }) => <ResultCard q={q} key={q.id} action={
       <button onClick={() => flow.push(overlayScreen("related", "同类题", "按科目、关键词或错因匹配", () => <Related base={q} />))}>同类题</button>}>
       {hit.match && <span>{hit.field} · {hit.before}<mark>{hit.match}</mark>{hit.after}</span>}
-    </ResultCard>)}
+    </ResultCard>} />
   </section>;
+}
+
+function useStudyClock() {
+  const [, setClock] = useState(0);
+  useEffect(() => {
+    let timer: number;
+    const refresh = () => {
+      const current = new Date();
+      setClock(value => value + 1);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refresh, Math.min(30_000, localDay(current, 1).getTime() - current.getTime()));
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+  return new Date();
 }
 
 function Plan() {
@@ -371,7 +407,7 @@ function Plan() {
       setStatus("已保存到本机");
     } catch { setStatus("本机保存失败，请重试"); }
   };
-  const now = new Date();
+  const now = useStudyClock();
   const groups = planGroups(questions, now);
   const simulated = groups[0].items.filter(q => isDue(q, localDay(now, 1)));
   return <>
@@ -389,13 +425,13 @@ function Plan() {
     {groups.map(({ label, items }, index) => <section key={label}>
       <h3>{label} · {items.length} 道</h3>
       {items.length ? <button className="primary-button" onClick={() => practice(flow, items)}>组队复习</button> : <p className="empty-note">暂无题目</p>}
-      {items.map(q => <ResultCard key={q.id} q={q} action={index === 2 &&
+      <ResultList entries={items} render={q => <ResultCard key={q.id} q={q} action={index === 2 &&
         <button disabled={pendingQuestionIds.has(q.id)} onClick={async () => {
           try {
             await editQuestion(gradePractice(q, false, new Date()));
             setStatus("已打回，明天再练");
           } catch { setStatus("排期保存失败，请重试"); }
-        }}>打回没掌握</button>} />)}
+        }}>打回没掌握</button>} />} />
     </section>)}
   </>;
 }
@@ -828,7 +864,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
           <span>{image ? "识别结果" : "题目文字"}</span>
           <KeyboardTextarea aria-label="识别结果" disabled={!!recognition} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="输入或修正识别出的题目文字" rows={5} />
         </label>
-        {quality && <OcrHints text={ocr} quality={quality} />}
+        {quality && <OcrHints quality={quality} />}
         {image && <>
           <StoredImage image={image} alt="原题图片" className="review-image" />
           <p>公式 / 手写可能出错，请对照原图修正</p>
@@ -861,14 +897,14 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
   );
 }
 
-function OcrHints({ text, quality }: { text: string; quality: OcrDetails }) {
+function OcrHints({ quality }: { quality: OcrDetails }) {
   if (!quality.low.length && quality.tilt === null) return null;
   return <div className="ocr-hints">
     {quality.low.length > 0 && <>
-      <p>黄底字符低于 75% 识别置信度 · 初始识别预览，请对照原图修正</p>
+      <p>黄底提示字符或整词置信度较低，请对照原图修正</p>
       <p className="ocr-transcription">{quality.low.map(({ start, end }, index) => <Fragment key={start}>
-        {text.slice(quality.low[index - 1]?.end ?? 0, start)}<mark>{text.slice(start, end)}</mark>
-      </Fragment>)}{text.slice(quality.low.at(-1)?.end)}</p>
+        {quality.transcript.slice(quality.low[index - 1]?.end ?? 0, start)}<mark>{quality.transcript.slice(start, end)}</mark>
+      </Fragment>)}{quality.transcript.slice(quality.low.at(-1)?.end)}</p>
     </>}
     {quality.tilt !== null && <p>检测到多行文字可能倾斜约 {Math.abs(quality.tilt)}°，可返回选图调整角度后重识。</p>}
   </div>;
@@ -1044,7 +1080,7 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
   };
 
   const startRecognition = async () => {
-    if (!image) return;
+    if (!image || recognitionController.current) return;
     const requestId = recognitionId.current + 1;
     recognitionId.current = requestId;
     const controller = new AbortController();
@@ -1135,9 +1171,9 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
         {image ? (
           <div className="scan-actions">
             <button className="secondary-button" type="button" disabled={recognizing} onClick={() => openEditor(image, "", true)}>手动录入</button>
-            {error && <button className="secondary-button" type="button" disabled={recognizing}
-              onClick={() => openEditor(image, "", true)}>仅保留原图…</button>}
             <button className="primary-button" type="button" disabled={recognizing} onClick={startRecognition}>{recognizing ? "识别中…" : "开始识别"}</button>
+            {error && <button className="secondary-button scan-save-original" type="button" disabled={recognizing}
+              onClick={() => openEditor(image, "", true, true)}>仅保留原图…</button>}
           </div>
         ) : null}
       </main>
@@ -1521,15 +1557,11 @@ function HomeView({ flow }: { flow: FlowControls }) {
   const [expanded, setExpanded] = useState(() => localStorage.getItem("ticang.recent") === "open");
   const [profile, setProfile] = useState(readProfile);
   const [sheet, setSheet] = useState(false);
-  const [, setClock] = useState(() => new Date());
-  const now = new Date();
+  const now = useStudyClock();
+  const offline = useOfflineStatus();
   const cameraInput = useRef<HTMLInputElement>(null);
   const albumInput = useRef<HTMLInputElement>(null);
   const keyboard = useKeyboard();
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(new Date()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
   const day = calendarDay(now) / 86400000;
   const metrics = studyMetrics(questions, now);
   const groups = libraryGroupsWithCounts(questions);
@@ -1593,6 +1625,8 @@ function HomeView({ flow }: { flow: FlowControls }) {
       }}>
       {loadError && <p role="alert">{loadError} <button type="button" onClick={retryQuestionLoad}>重试</button></p>}
       {loadState === "loading" && <p role="status">正在加载本地题库…</p>}
+      {offline.enabled && tab === "home" && offline.status === "error" &&
+        <p className="offline-banner" role="status">离线资源未就绪，请联网重试。 <button onClick={offline.retry}>重试离线准备</button></p>}
       {tab === "home" && <>
         <div className="home-head"><div><h1>{greeting(now.getHours())}，{name}</h1></div><div className="avatar" aria-hidden="true">{avatar}</div></div>
         <Quote key={day} day={day} />
@@ -1656,6 +1690,11 @@ function HomeView({ flow }: { flow: FlowControls }) {
         <Quote key={day} day={day} />
         <div className="profile-card"><div className="avatar">{avatar}</div><div><b>{name}</b><span>{studyDays ? `已坚持整理错题 ${studyDays} 天` : "本地个人题库"}</span></div></div>
         <div className="menu">
+          {offline.enabled && <div className="offline-banner">
+            <p role="status">{offline.status === "ready" ? "离线资源已就绪" : offline.status === "installing" ? "正在准备离线资源…" : "离线资源未就绪，请联网重试。"}
+              {offline.size && " · " + offline.size}</p>
+            {offline.status === "error" && <button onClick={offline.retry}>重试离线准备</button>}
+          </div>}
           <button className="menu-row" type="button" onClick={() => flow.push(dataManagementScreen())}><ArchiveIcon /><span>数据管理</span><small className="val">导入、导出与清空</small><ChevronRightIcon className="chev" /></button>
           <div className="menu-row"><PersonIcon /><label>本地昵称 <KeyboardInput aria-label="本地昵称" maxLength={24} value={profile.name} onChange={(e) => setProfileField({ ...profile, name: e.target.value })} /></label></div>
           <div className="menu-row"><ClockIcon /><label>每日复习目标 <KeyboardInput aria-label="每日复习目标" type="number" min={0} max={500} value={profile.goal || ""} onChange={(e) => setProfileField({ ...profile, goal: Math.min(500, Math.max(0, Math.floor(Number(e.target.value) || 0))) })} /></label></div>
@@ -1691,10 +1730,6 @@ function HomeView({ flow }: { flow: FlowControls }) {
 }
 
 const homeScreen: FlowScreen = { id: "home", render: (flow) => <HomeView flow={flow} /> };
-
-if (import.meta.env.PROD && !Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
-  void navigator.serviceWorker.register("/offline.js").catch(() => console.warn("离线缓存未就绪"));
-}
 
 export default function Prototype() {
   const [bank, setBank] = useState(readBank);

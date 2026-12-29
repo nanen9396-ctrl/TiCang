@@ -84,7 +84,7 @@ export function prepareQuestionOcr(
       });
       const { data } = await Promise.race([recognition, stopped]);
       const text = data.text.trim();
-      if (onDetails) onDetails(describeOcr(text, data.blocks ?? null));
+      if (onDetails) onDetails(describeOcr(data.blocks ?? null));
       return text;
     } finally {
       signal?.removeEventListener("abort", cancel);

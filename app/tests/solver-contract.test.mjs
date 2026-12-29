@@ -47,3 +47,19 @@ test("stubbed adapter contract redacts token and response extras and normalizes 
   network.mock.mockImplementation(async () => { throw new Error("test-only"); });
   assert.equal((await send()).status, 502);
 });
+
+test("forwards abort signals to the optional adapter without sending additional question data", async t => {
+  const controller = new AbortController();
+  let started;
+  const inFlight = new Promise(resolve => { started = resolve; });
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    started();
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const result = worker.fetch(new Request(request({ prompt: "题目" }), { signal: controller.signal }), env);
+  await inFlight;
+  controller.abort();
+  assert.equal((await result).status, 502);
+});

@@ -20,7 +20,10 @@ export async function solveQuestion(prompt: string, cancel: AbortSignal): Promis
     if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) {
       throw new Error("解题服务返回失败，请重试");
     }
-    const result = await response.json();
+    const result = await response.json().catch(() => {
+      signal.throwIfAborted();
+      throw new Error("解题服务返回格式无效，请重试");
+    });
     if (result?.status === "uncertain") return { status: "uncertain" };
     if (result?.status === "solved" &&
         typeof result.answer === "string" && result.answer.trim() && result.answer.length <= 800 &&

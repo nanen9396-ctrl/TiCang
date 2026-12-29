@@ -1,7 +1,10 @@
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(version).then(cache =>
     cache.addAll(resources.map(path => new Request(path, { cache: "reload" })))
-  ));
+  ).catch(async error => {
+    await caches.delete(version);
+    throw error;
+  }));
 });
 
 self.addEventListener("activate", event => {

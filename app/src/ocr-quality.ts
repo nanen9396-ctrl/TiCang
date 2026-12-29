@@ -2,31 +2,26 @@ import type { Page } from "tesseract.js";
 
 export type OcrDetails = {
   low: { start: number; end: number }[];
+  transcript: string;
   tilt: number | null;
 };
 
-// Confidence is an OCR hint. Only highlight symbols if the entire symbol
-// stream aligns with the returned text, allowing differences in whitespace.
-export function describeOcr(text: string, blocks: Page["blocks"]): OcrDetails {
+export function describeOcr(blocks: Page["blocks"]): OcrDetails {
   const lines = (blocks ?? []).flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines));
   const low: OcrDetails["low"] = [];
-  let offset = 0;
-  let aligned = true;
+  let transcript = "";
+  // Use the symbols' own transcription for highlighting. Tesseract's
+  // plain text can normalize punctuation/spacing differently from its blocks.
   for (const line of lines) {
+    if (transcript) transcript += "\n";
     for (const word of line.words) {
+      if (transcript && !transcript.endsWith("\n")) transcript += " ";
       for (const symbol of word.symbols) {
-        const value = symbol.text.trim();
-        if (!value || !aligned) continue;
-        while (offset < text.length && /\s/u.test(text[offset])) offset++;
-        if (!text.startsWith(value, offset)) {
-          aligned = false;
-          continue;
+        const start = transcript.length;
+        transcript += symbol.text;
+        if ((symbol.confidence >= 0 && symbol.confidence < 90) || (word.confidence >= 0 && word.confidence < 75)) {
+          low.push({ start, end: transcript.length });
         }
-        const end = offset + value.length;
-        if (Number.isFinite(symbol.confidence) && symbol.confidence >= 0 && symbol.confidence < 75) {
-          low.push({ start: offset, end });
-        }
-        offset = end;
       }
     }
   }
@@ -37,7 +32,7 @@ export function describeOcr(text: string, blocks: Page["blocks"]): OcrDetails {
   }).sort((a, b) => a - b);
   const median = angles[Math.floor(angles.length / 2)];
   return {
-    low: aligned && !text.slice(offset).trim() ? low : [],
+    low, transcript,
     tilt: angles.length >= 2 && Math.abs(median) >= 2 &&
       angles.filter(angle => Math.abs(angle - median) <= 2).length > angles.length / 2
       ? Math.round(median) : null,
