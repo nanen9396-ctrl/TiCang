@@ -495,6 +495,9 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     if (!awaitingSessionSync || !storedQuestion) return;
     setPrompt(storedQuestion.prompt);
     setAnswer(storedQuestion.answer);
+    setVerification(storedQuestion.verification);
+    setOcr(storedQuestion.ocr);
+    setSource(storedQuestion.source);
     setTarget(storedQuestion.target);
     setSubject(storedQuestion.subject);
     setQuestionType(storedQuestion.questionType);
@@ -521,7 +524,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       answer: answer.trim(),
       ocr, verification,
       source: !answer.trim() ? pendingAnswer : source,
-      answerAt: answer.trim() !== question.answer || verification !== question.verification ? new Date().toISOString() : question.answerAt,
+      answerAt: answer.trim() !== question.answer || verification !== question.verification ? new Date().toISOString() : (storedQuestion ?? question).answerAt,
       target: normalizeClassification(target),
       subject: normalizeClassification(subject),
       questionType,
