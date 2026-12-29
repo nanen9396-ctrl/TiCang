@@ -190,5 +190,7 @@ test("keeps internal spaces only in the correction value", async () => {
   const { checkCorrection } = await import("../src/answers.ts");
   const row = { ...question, answer: "", ocr: "订 正 答 案 : New York" };
   assert.equal(checkCorrection(row).answer, "New York");
+  const spaced = "正 ".repeat(60).trim();
+  assert.equal(checkCorrection({ ...row, ocr: "订正答案：" + spaced }).answer, spaced);
   assert.equal(checkCorrection({ ...row, ocr: "订正答案：无 法 确 定" }).answer, "");
 });

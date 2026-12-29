@@ -11,7 +11,8 @@ export function checkCorrection(question: StoredQuestion): StoredQuestion {
     const label = line.slice(0, colon).replace(/\s/g, "");
     if (!/^(?:老师订正|教师订正|订正答案|已改正答案|更正答案)$/.test(label)) return [];
     const value = line.slice(colon + 1).trim();
-    if (!value || value.length > 100 || /[?？]|待定|未知|无法确定/.test(value.replace(/\s/g, ""))) return [];
+    const compact = value.replace(/\s/g, "");
+    if (!compact || compact.length > 100 || /[?？]|待定|未知|无法确定/.test(compact)) return [];
     return [value];
   });
   const answer = candidates?.length === 1 ? candidates[0] : "";
