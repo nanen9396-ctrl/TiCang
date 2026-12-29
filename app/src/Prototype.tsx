@@ -38,7 +38,7 @@ import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
 import { FlowStack, KeyboardInput, KeyboardTextarea, MobileScroll, useFlow, useKeyboard, type FlowControls, type FlowScreen } from "./mobile";
 import type { OcrProgress } from "./ocr";
-import { adjustCrop, cropQuestionImage, type Crop, type CropDrag, type CropPoint } from "./question-crop";
+import { adjustCrop, adjustedOcrImage, cropQuestionImage, type OcrAdjustments, type Crop, type CropDrag, type CropPoint } from "./question-crop";
 import { createBackupBlob, parseBackupFile } from "./wrongbook-backup";
 import {
   classifyQuestion,
@@ -62,6 +62,7 @@ import {
 } from "./wrongbook-store";
 import { dueFirst, filters, reasons, relatedTo, searchHit, tags } from "./search";
 import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import type { OcrDetails } from "./ocr-quality";
 import { solveQuestion } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
@@ -187,6 +188,8 @@ function Answer({ q }: { q: StoredQuestion }) {
     <p>{q.answer || "无法确定 · 可在详情核对原图、重试识别或补充答案"}</p>
     {q.source === "AI 生成答案" && <small>AI 生成，请对照原图核对，不保证全对</small>}
     {q.points && <p>{q.points}</p>}
+    {q.workingAnswer && <p>我的试答 · {q.workingAnswer}</p>}
+    {q.latexNote && <p>LaTeX 备注 · <code className="local-math-source">{q.latexNote}</code></p>}
     {q.image.size > 0 && <p>题干 · {q.prompt}</p>}
     {q.note && <p>笔记 · {q.note}</p>}
   </div>;
@@ -445,6 +448,26 @@ function libraryScreen(group: LibraryGroup): FlowScreen {
 
 const solverEnabled = import.meta.env.VITE_SOLVER_ENABLED === "true" && !Capacitor.isNativePlatform();
 
+type FormulaNotes = { workingAnswer: string; latexNote: string };
+
+function FormulaFields({ values, change, disabled }: {
+  values: FormulaNotes; change: (values: FormulaNotes) => void; disabled?: boolean;
+}) {
+  return <details className="formula-fields">
+    <summary>手写题试答与 LaTeX 备注（选填）</summary>
+    <label className="text-field">
+      <span>我的试答</span>
+      <KeyboardTextarea value={values.workingAnswer} onChange={e => change({ ...values, workingAnswer: e.target.value })}
+        disabled={disabled} maxLength={4000} rows={2} placeholder="可用手机手写输入法输入" />
+    </label>
+    <label className="text-field">
+      <span>LaTeX 备注</span>
+      <KeyboardTextarea value={values.latexNote} onChange={e => change({ ...values, latexNote: e.target.value })}
+        disabled={disabled} maxLength={4000} rows={2} placeholder="以源码保存在本机" />
+    </label>
+  </details>;
+}
+
 function QuestionDetail({ question }: { question: StoredQuestion }) {
   const { questions, pendingQuestionIds, dataMutationPending, editQuestion, removeQuestion, saveGeneratedAnswer } = useWrongbook();
   const liveFlow = useFlow();
@@ -458,6 +481,9 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   const [ocr, setOcr] = useState(question.ocr);
   const [source, setSource] = useState(question.source);
   const [points, setPoints] = useState(question.points);
+  const [formula, setFormula] = useState<FormulaNotes>({
+    workingAnswer: question.workingAnswer ?? "", latexNote: question.latexNote ?? "",
+  });
   const solving = useRef<AbortController | null>(null);
   const active = liveFlow.current.key === detailKey.current;
   useEffect(() => {
@@ -512,6 +538,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     setOcr(storedQuestion.ocr);
     setSource(storedQuestion.source);
     setPoints(storedQuestion.points);
+    setFormula({ workingAnswer: storedQuestion.workingAnswer ?? "", latexNote: storedQuestion.latexNote ?? "" });
     setTarget(storedQuestion.target);
     setSubject(storedQuestion.subject);
     setQuestionType(storedQuestion.questionType);
@@ -585,6 +612,8 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       prompt: prompt.trim(),
       answer: answer.trim(),
       ocr, verification, points,
+      workingAnswer: formula.workingAnswer.trim() || undefined,
+      latexNote: formula.latexNote.trim() || undefined,
       source: !answer.trim() ? pendingAnswer : source,
       answerAt: answer.trim() !== (storedQuestion ?? question).answer ? new Date().toISOString() : (storedQuestion ?? question).answerAt,
       target: normalizeClassification(target),
@@ -674,6 +703,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
             setNote(event.target.value);
           }} placeholder="记录错误原因或解题提醒" rows={3} />
         </label>
+        <FormulaFields values={formula} change={values => { clearFeedback(); setFormula(values); }} disabled={controlsDisabled} />
         {status ? <p className="recognition-status" role="status">{status}</p> : null}
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <button className="primary-button" type="button" disabled={controlsDisabled} onClick={save}>{busy ? "处理中…" : "保存修改"}</button>
@@ -711,7 +741,10 @@ async function selectedFile(image: Blob, crop?: Crop) {
   }
 }
 
-function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved }: { flow: FlowControls; crop?: Crop; image: File | null; recognizedText: string; manual: boolean; emptyResult: boolean; onSaved?: () => void }) {
+function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved, details }: {
+  flow: FlowControls; crop?: Crop; image: File | null; recognizedText: string; manual: boolean;
+  emptyResult: boolean; onSaved?: () => void; details?: OcrDetails;
+}) {
   const { bank, saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
   const currentFlow = useFlow();
   const editorKey = useRef(flow.current.key).current;
@@ -721,16 +754,20 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
   const [prompt, setPrompt] = useState(recognizedText);
   const [questionType, setQuestionType] = useState(() => classifyQuestion(recognizedText).questionType);
   const [ocr, setOcr] = useState(recognizedText);
+  const [quality, setQuality] = useState(details);
+  const [formula, setFormula] = useState<FormulaNotes>({ workingAnswer: "", latexNote: "" });
   const [recognition, setRecognition] = useState("");
   const reread = async () => {
     if (!image || recognition) return;
     setPrompt("");
     setOcr("");
+    setQuality(undefined);
     setError("");
     setRecognition("准备识别…");
     try {
       const { recognizeQuestion } = await import("./ocr");
-      const text = await recognizeQuestion(await selectedFile(image, crop), next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"));
+      const text = await recognizeQuestion(await selectedFile(image, crop),
+        next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"), undefined, undefined, setQuality);
       setPrompt(text);
       setOcr(text);
       if (!text) setError("未识别到文字，可直接保存原图");
@@ -757,7 +794,10 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
       id: crypto.randomUUID(),
       prompt: prompt.trim() || "原图题（待校对）",
       sample: image?.name.startsWith("示例-") ? "示例" : undefined,
-      crop, ocr, answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
+      crop, ocr,
+      workingAnswer: formula.workingAnswer.trim() || undefined,
+      latexNote: formula.latexNote.trim() || undefined,
+      answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
       ...bank,
       questionType,
       note: note.trim(),
@@ -788,6 +828,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
           <span>{image ? "识别结果" : "题目文字"}</span>
           <KeyboardTextarea aria-label="识别结果" disabled={!!recognition} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="输入或修正识别出的题目文字" rows={5} />
         </label>
+        {quality && <OcrHints text={ocr} quality={quality} />}
         {image && <>
           <StoredImage image={image} alt="原题图片" className="review-image" />
           <p>公式 / 手写可能出错，请对照原图修正</p>
@@ -806,6 +847,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
           <span>个人笔记</span>
           <KeyboardTextarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="记录错误原因或解题提醒" rows={3} />
         </label>
+        <FormulaFields values={formula} change={setFormula} disabled={saving} />
         {loadError ? (
           <div>
             <p className="form-error" role="alert">{loadError}</p>
@@ -819,7 +861,21 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
   );
 }
 
-function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false, onSaved?: () => void, crop?: Crop): FlowScreen {
+function OcrHints({ text, quality }: { text: string; quality: OcrDetails }) {
+  if (!quality.low.length && quality.tilt === null) return null;
+  return <div className="ocr-hints">
+    {quality.low.length > 0 && <>
+      <p>黄底字符低于 75% 识别置信度 · 初始识别预览，请对照原图修正</p>
+      <p className="ocr-transcription">{quality.low.map(({ start, end }, index) => <Fragment key={start}>
+        {text.slice(quality.low[index - 1]?.end ?? 0, start)}<mark>{text.slice(start, end)}</mark>
+      </Fragment>)}{text.slice(quality.low.at(-1)?.end)}</p>
+    </>}
+    {quality.tilt !== null && <p>检测到多行文字可能倾斜约 {Math.abs(quality.tilt)}°，可返回选图调整角度后重识。</p>}
+  </div>;
+}
+
+function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false,
+  onSaved?: () => void, crop?: Crop, details?: OcrDetails): FlowScreen {
   return {
     id: "confirm",
     headerHeight: 54,
@@ -830,7 +886,7 @@ function confirmScreen(image: File | null, recognizedText: string, manual: boole
         <span className="header-spacer" aria-hidden="true" />
       </div>
     ),
-    render: (flow) => <ConfirmQuestion crop={crop} flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
+    render: (flow) => <ConfirmQuestion crop={crop} details={details} flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
   };
 }
 
@@ -855,6 +911,9 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
   const photo = useRef<HTMLImageElement>(null);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [crop, setCrop] = useState<Crop | null>(null);
+  const [adjustments, setAdjustments] = useState<OcrAdjustments>({ contrast: false, rotation: 0, enlarge: false });
+  const [adjustedPreview, setAdjustedPreview] = useState<File | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const cropGesture = useRef<{ pointerId: number; initial: Crop | null; start: CropPoint; drag: CropDrag } | null>(null);
   type PreparedOcr = ReturnType<typeof import("./ocr").prepareQuestionOcr>;
   const preparedOcr = useRef<Promise<PreparedOcr> | null>(null);
@@ -959,13 +1018,29 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
     setProgress(null);
   };
 
-  const openEditor = (file: File, text: string, manual: boolean, emptyResult = false) => {
+  const openEditor = (file: File, text: string, manual: boolean, emptyResult = false, details?: OcrDetails) => {
     flow.push(confirmScreen(file, text, manual, emptyResult, () => {
       setImages(images.slice(1));
       setProgress(null);
       flow.pop();
       if (images.length === 1) flow.pop();
-    }, crop ?? undefined));
+    }, crop ?? undefined, details));
+  };
+
+  useEffect(() => setAdjustedPreview(null), [image, crop, adjustments]);
+
+  const prepareImage = (file: File, currentPhoto: HTMLImageElement) =>
+    adjustedOcrImage(currentPhoto, crop, file, { ...adjustments, enlarge: !!crop && adjustments.enlarge });
+  const previewAdjusted = async () => {
+    if (!image || !photo.current || previewing) return;
+    setPreviewing(true);
+    try {
+      setAdjustedPreview(await prepareImage(image, photo.current));
+    } catch {
+      setError("无法生成预览，可继续使用原图");
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const startRecognition = async () => {
@@ -979,12 +1054,13 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
     setProgress({ status: "准备识别", progress: 0 });
     try {
       if (!photo.current) throw new Error("图片还未加载完成");
-      const selectedImage = await cropQuestionImage(photo.current, crop, image);
+      const selectedImage = await prepareImage(image, photo.current);
       if (requestId !== recognitionId.current) return;
       const session = await prepareOcr();
-      const text = await session.recognize(selectedImage, controller.signal);
+      const result: { details?: OcrDetails } = {};
+      const text = await session.recognize(selectedImage, controller.signal, details => { result.details = details; });
       if (requestId !== recognitionId.current) return;
-      openEditor(image, text, !text, !text);
+      openEditor(image, text, !text, !text, result.details);
     } catch (reason) {
       if (requestId !== recognitionId.current || (reason instanceof DOMException && reason.name === "AbortError")) return;
       setError("识别失败，请重试或手动录入");
@@ -1031,6 +1107,24 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
             <><CameraIcon aria-hidden="true" /><h2>将整道题放入画面</h2><p>请保持页面平整、文字清晰，图片与公式会随原题一起保留。</p></>
           )}
         </section>
+        {image && dimensions && <details className="formula-fields">
+          <summary>调整识别图</summary>
+          <fieldset disabled={recognizing || previewing}>
+            <legend>仅影响识别，保存时使用原图</legend>
+            <div className="choice-row">
+              <button className="choice-chip" type="button" aria-pressed={adjustments.contrast}
+                onClick={() => setAdjustments({ ...adjustments, contrast: !adjustments.contrast })}>增强对比度</button>
+              <button className="choice-chip" type="button" aria-pressed={adjustments.enlarge} disabled={!crop}
+                onClick={() => setAdjustments({ ...adjustments, enlarge: !adjustments.enlarge })}>放大裁框像素</button>
+            </div>
+            <label className="ocr-angle">校正倾斜（{adjustments.rotation}°）
+              <input type="range" min={-15} max={15} step={1} value={adjustments.rotation}
+                onChange={e => setAdjustments({ ...adjustments, rotation: Number(e.target.value) })} />
+            </label>
+            <button className="secondary-button" type="button" onClick={previewAdjusted}>预览识别范围</button>
+          </fieldset>
+          {adjustedPreview && <StoredImage image={adjustedPreview} alt="识别调整预览" className="review-image" />}
+        </details>}
         {images.length > 1 ? <p className="scan-progress">本批还有 {images.length} 张，保存后继续下一张</p> : null}
         {error ? <p className="form-error scan-error" role="alert">{error}</p> : null}
         {progress ? <div className="scan-progress" role="status"><span>{progress.status}</span><strong>{Math.round(progress.progress * 100)}%</strong></div> : null}
@@ -1041,6 +1135,8 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
         {image ? (
           <div className="scan-actions">
             <button className="secondary-button" type="button" disabled={recognizing} onClick={() => openEditor(image, "", true)}>手动录入</button>
+            {error && <button className="secondary-button" type="button" disabled={recognizing}
+              onClick={() => openEditor(image, "", true)}>仅保留原图…</button>}
             <button className="primary-button" type="button" disabled={recognizing} onClick={startRecognition}>{recognizing ? "识别中…" : "开始识别"}</button>
           </div>
         ) : null}

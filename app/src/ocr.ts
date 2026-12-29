@@ -1,9 +1,12 @@
-import { createWorker, OEM, type LoggerMessage } from "tesseract.js";
+import { createWorker, OEM, type LoggerMessage, type Page, type OutputFormats } from "tesseract.js";
+
+// @ts-expect-error Node's native TypeScript runner needs the explicit source extension.
+import { describeOcr, type OcrDetails } from "./ocr-quality.ts";
 
 export type OcrProgress = { status: string; progress: number };
 
 export type OcrWorker = {
-  recognize(image: File): Promise<{ data: { text: string } }>;
+  recognize(image: File, options?: object, output?: Partial<OutputFormats>): Promise<{ data: { text: string; blocks?: Page["blocks"] } }>;
   terminate(): Promise<unknown>;
 };
 
@@ -40,7 +43,7 @@ const defaultFactory: OcrWorkerFactory = (onProgress) => createWorker(
 export function prepareQuestionOcr(
   onProgress: (progress: OcrProgress) => void,
   createWorkerFactory = defaultFactory,
-): { recognize: (image: File, signal?: AbortSignal) => Promise<string>; dispose: () => Promise<void> } {
+): { recognize: (image: File, signal?: AbortSignal, onDetails?: (details: OcrDetails) => void) => Promise<string>; dispose: () => Promise<void> } {
   const lifecycle = new AbortController();
   const aborted = () => new DOMException("OCR aborted", "AbortError");
   let initialized = false;
@@ -61,7 +64,7 @@ export function prepareQuestionOcr(
     return cleanup ??= worker.then(async (instance) => { await instance.terminate(); }, () => {});
   };
 
-  const recognize = async (image: File, signal?: AbortSignal) => {
+  const recognize = async (image: File, signal?: AbortSignal, onDetails?: (details: OcrDetails) => void) => {
     if (consumed || lifecycle.signal.aborted) throw aborted();
     consumed = true;
     const cancel = () => lifecycle.abort();
@@ -77,9 +80,12 @@ export function prepareQuestionOcr(
       });
       const recognition = worker.then((instance) => {
         if (lifecycle.signal.aborted) throw aborted();
-        return instance.recognize(image);
+        return instance.recognize(image, {}, { text: true, blocks: !!onDetails });
       });
-      return (await Promise.race([recognition, stopped])).data.text.trim();
+      const { data } = await Promise.race([recognition, stopped]);
+      const text = data.text.trim();
+      if (onDetails) onDetails(describeOcr(text, data.blocks ?? null));
+      return text;
     } finally {
       signal?.removeEventListener("abort", cancel);
       if (onAbort) lifecycle.signal.removeEventListener("abort", onAbort);
@@ -97,6 +103,7 @@ export async function recognizeQuestion(
   onProgress: (progress: OcrProgress) => void,
   createWorkerFactory = defaultFactory,
   signal?: AbortSignal,
+  onDetails?: (details: OcrDetails) => void,
 ): Promise<string> {
-  return prepareQuestionOcr(onProgress, createWorkerFactory).recognize(image, signal);
+  return prepareQuestionOcr(onProgress, createWorkerFactory).recognize(image, signal, onDetails);
 }

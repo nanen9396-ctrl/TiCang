@@ -947,3 +947,19 @@ html:not([data-native-shell]) .ticang .view { padding-top: 32px; }
 .recent-list { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s; }
 .recent-list > div { overflow: hidden; }
 .recent[aria-expanded=true] + .recent-list { grid-template-rows: 1fr; }
+
+.ocr-hints, .formula-fields {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.ocr-hints p { margin: 6px 0; }
+.ocr-transcription, .local-math-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ocr-hints mark { background: #ffe485; color: #302200; }
+.formula-fields summary, .ocr-angle { min-height: 44px; align-content: center; cursor: pointer; }
+.formula-fields fieldset { padding: 0; border: 0; min-inline-size: 0; }
+.ocr-angle { display: grid; gap: 4px; padding-block: 8px; }
+.ocr-angle input { width: 100%; min-height: 30px; }
+.scan-actions .secondary-button:nth-child(2):nth-last-child(2) { grid-row: 2; grid-column: 1 / -1; }

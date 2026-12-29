@@ -104,3 +104,12 @@ test("aborts in-flight recognition and terminates its worker", async () => {
   await assert.rejects(recognition, { name: "AbortError" });
   assert.equal(terminated, 1);
 });
+
+test("maps low-confidence symbols without highlighting gaps or guessing misaligned characters", async () => {
+  const { describeOcr } = await import("../src/ocr-quality.ts");
+  const line = (words) => ({ words, baseline: { x0: 0, x1: 100, y0: 0, y1: 5 } });
+  const word = (...symbols) => ({ symbols: symbols.map(([text, confidence]) => ({ text, confidence })) });
+  const blocks = [{ paragraphs: [{ lines: [line([word(["题", 65], ["仓", 99])]), line([word(["A", 90], ["B", 74])])] }] }];
+  assert.deepEqual(describeOcr("题 仓\nAB", blocks), { low: [{ start: 0, end: 1 }, { start: 5, end: 6 }], tilt: 3 });
+  assert.deepEqual(describeOcr("东西\nAB", blocks).low, []);
+});

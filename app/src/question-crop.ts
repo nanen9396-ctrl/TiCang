@@ -50,3 +50,41 @@ export async function cropQuestionImage(photo: HTMLImageElement, crop: Crop | nu
   ));
   return new File([blob], "question-selection.png", { type: "image/png" });
 }
+
+export type OcrAdjustments = { contrast: boolean; rotation: number; enlarge: boolean };
+
+export async function adjustedOcrImage(
+  photo: HTMLImageElement, crop: Crop | null, original: File, settings: OcrAdjustments,
+): Promise<File> {
+  const { contrast, rotation, enlarge } = settings;
+  if (!contrast && !rotation && !enlarge) return cropQuestionImage(photo, crop, original);
+  if (!photo.naturalWidth || !photo.naturalHeight) throw new Error("图片还未加载完成");
+  const region = crop ? cropPixels(crop, photo.naturalWidth, photo.naturalHeight)
+    : { x: 0, y: 0, width: photo.naturalWidth, height: photo.naturalHeight };
+  const scale = Math.min(enlarge ? 2 : 1, 2300 / Math.max(region.width, region.height));
+  const width = region.width * scale;
+  const height = region.height * scale;
+  const radians = rotation * Math.PI / 180;
+  const sin = Math.abs(Math.sin(radians)), cos = Math.abs(Math.cos(radians));
+  const output = document.createElement("canvas");
+  output.width = Math.ceil(width * cos + height * sin);
+  output.height = Math.ceil(height * cos + width * sin);
+  const context = output.getContext("2d", { willReadFrequently: contrast });
+  if (!context) throw new Error("无法调整题图");
+  context.fillStyle = "white";
+  context.fillRect(0, 0, output.width, output.height);
+  context.translate(output.width / 2, output.height / 2);
+  context.rotate(radians);
+  context.drawImage(photo, region.x, region.y, region.width, region.height, -width / 2, -height / 2, width, height);
+  if (contrast) {
+    const pixels = context.getImageData(0, 0, output.width, output.height);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      for (let channel = i; channel < i + 3; channel++) pixels.data[channel] = (pixels.data[channel] - 128) * 1.5 + 128;
+    }
+    context.putImageData(pixels, 0, 0);
+  }
+  const blob = await new Promise<Blob>((resolve, reject) => output.toBlob(
+    result => result ? resolve(result) : reject(new Error("无法生成识别用图片")), "image/png",
+  ));
+  return new File([blob], "ocr-adjusted.png", { type: "image/png" });
+}

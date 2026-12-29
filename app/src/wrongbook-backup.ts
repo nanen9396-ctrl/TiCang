@@ -93,7 +93,7 @@ function parseQuestion(value: unknown): StoredQuestion {
     selection = { left, top, right, bottom };
   }
   const metadata: Record<string, string> = {};
-  for (const key of ["ocr", "source", "answerAt", "verification", "points", "reason", "sample"]) {
+  for (const key of ["ocr", "source", "answerAt", "verification", "points", "reason", "sample", "workingAnswer", "latexNote"]) {
     const field = value[key];
     if (field === undefined) continue;
     if (typeof field !== "string" || (key === "answerAt" && !isIsoTimestamp(field))) fail("题目附加信息无效");

@@ -34,6 +34,8 @@ export type StoredQuestion = {
   points?: string;
   reason?: string;
   sample?: string;
+  workingAnswer?: string;
+  latexNote?: string;
   target: string;
   subject: string;
   questionType: QuestionType;

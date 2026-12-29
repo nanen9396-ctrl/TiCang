@@ -22,7 +22,7 @@ export function searchHit(q: StoredQuestion, query: string, now: Date, stem: boo
     ...(!stem && {
       答案: q.answer, 要点: q.points, 题库: q.target, 科目: q.subject, 错因: q.reason,
       状态: tags(q, now).join(" "), 入库日期: dayKey(new Date(q.createdAt)), 笔记: q.note,
-      题型: q.questionType, 来源: q.source, 核对: q.verification,
+      题型: q.questionType, 试答: q.workingAnswer, LaTeX: q.latexNote, 来源: q.source, 核对: q.verification,
     }),
   };
   for (const [field, text] of Object.entries(fields)) {
