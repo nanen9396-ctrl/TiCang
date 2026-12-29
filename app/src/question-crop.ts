@@ -61,7 +61,7 @@ export async function adjustedOcrImage(
   if (!photo.naturalWidth || !photo.naturalHeight) throw new Error("图片还未加载完成");
   const region = crop ? cropPixels(crop, photo.naturalWidth, photo.naturalHeight)
     : { x: 0, y: 0, width: photo.naturalWidth, height: photo.naturalHeight };
-  const scale = Math.min(enlarge ? 2 : 1, 2300 / Math.max(region.width, region.height));
+  const scale = enlarge ? Math.max(1, Math.min(2, 2300 / Math.max(region.width, region.height))) : 1;
   const width = region.width * scale;
   const height = region.height * scale;
   const radians = rotation * Math.PI / 180;
