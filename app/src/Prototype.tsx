@@ -835,6 +835,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
   emptyResult: boolean; onSaved?: () => void; details?: OcrDetails; recognitionImage?: File;
 }) {
   const { bank, saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
+  const keyboard = useKeyboard();
   const currentFlow = useFlow();
   const editorKey = useRef(flow.current.key).current;
   const stillEditing = useRef(false);
@@ -908,7 +909,12 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
 
   return (
     <MobileScroll className="app-screen confirm-page">
-      <main className="confirm-content">
+      <main className="confirm-content" onBlur={event => {
+        if (event.target instanceof HTMLTextAreaElement &&
+            !(event.relatedTarget instanceof HTMLTextAreaElement || event.relatedTarget instanceof HTMLInputElement)) {
+          keyboard.hide();
+        }
+      }}>
         <div className={`recognition-status${manual ? " recognition-status-manual" : ""}`} role="status">
           {manual ? <FileTextIcon aria-hidden="true" /> : <CheckIcon aria-hidden="true" />}
           <span>{emptyResult ? "未识别到清晰文字，可直接保存原图" : manual ? "等待手动录入" : "识别完成"}</span>

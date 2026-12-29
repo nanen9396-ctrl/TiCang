@@ -152,7 +152,14 @@ test("P0 1 formula fallback keeps pixels after reread and manual correction", as
   await button(page,"清空并重识整图").tap();
   await expect(field).toBeEnabled({timeout:30000});
   await field.fill("手改定积分题");
+  const keyboard = page.getByTestId("keyboard-dock");
+  await expect(keyboard).toHaveAttribute("data-visible", "true");
   await field.blur();
+  await expect(keyboard).toHaveAttribute("data-visible", "false");
+  await expect.poll(() => keyboard.evaluate(element => {
+    const offset = new DOMMatrixReadOnly(getComputedStyle(element).transform).m42;
+    return offset >= element.offsetHeight - 1;
+  })).toBe(true);
   await button(page,"保存错题").tap();
   await expect(page.locator(".confirm-page")).toHaveCount(0);
   await button(page,"开始复习").tap();
