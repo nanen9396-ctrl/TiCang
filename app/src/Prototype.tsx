@@ -614,6 +614,10 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
         setStatus("答案待生成 · 无法确定，请核对题干后重试");
         return;
       }
+      // Once persistence begins the request has completed. Do not offer
+      // cancellation after the result can already be committed.
+      solving.current = null;
+      setStatus("正在保存解题结果…");
       const saved = await saveGeneratedAnswer(storedQuestion, result, controller.signal);
       if (controller.signal.aborted) return;
       if (!saved) {
