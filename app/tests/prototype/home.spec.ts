@@ -744,7 +744,7 @@ test("edits a question while preserving its image identity fields", async ({ pag
   });
   await page.getByRole("button", { name: "全部错题" }).click();
   await questionCard(page, /原题/).click();
-  await expect(page.getByAltText("原题图片")).toBeVisible();
+  await expect(page.getByText("图片无法显示")).toBeVisible();
   await page.getByLabel("题目文字").fill("修改后的题目");
   await page.getByLabel("正确答案").fill("修改后的答案");
   await page.getByRole("button", { name: "线性代数", exact: true }).click();
@@ -796,7 +796,7 @@ test("removes a delayed deletion from a live review queue and clamps the index",
   await review.getByRole("button", { name: "显示答案" }).click();
   await expect(review.getByText("题干 · 保留的第一题")).toBeVisible();
   await expect(review.getByText("第 1 / 1 题")).toBeVisible();
-  await expect(review.getByAltText("原题图片")).toBeVisible();
+  await expect(review.getByText("原图无法显示，请核对题干")).toBeVisible();
 });
 
 test("empties a live review queue when a delayed clear completes", async ({ page }) => {
@@ -924,6 +924,7 @@ test("locks and synchronizes a reopened detail during a delayed save", async ({ 
   await installControlledStoreWrite(page);
   await page.getByLabel("题目文字").fill("版本 B");
   await page.getByLabel("正确答案").fill("答案 B");
+  await page.getByRole("button", { name: "存疑" }).click();
   await page.getByRole("textbox", { name: "学习目标", exact: true }).fill("教师资格证");
   await page.getByRole("textbox", { name: "科目", exact: true }).fill("教育知识与能力");
   await page.getByRole("button", { name: "保存修改" }).click();
@@ -953,9 +954,9 @@ test("locks and synchronizes a reopened detail during a delayed save", async ({ 
   await page.reload();
   const durable = await page.evaluate(async () => {
     const stored = (await (await import("/src/wrongbook-store.ts")).listQuestions())[0];
-    return { prompt: stored.prompt, answer: stored.answer };
+    return { prompt: stored.prompt, answer: stored.answer, source: stored.source, verification: stored.verification };
   });
-  expect(durable).toEqual({ prompt: "版本 B", answer: "答案 B" });
+  expect(durable).toEqual({ prompt: "版本 B", answer: "答案 B", source: "用户修改", verification: "存疑" });
 });
 
 test("keeps question detail open when an edit transaction aborts", async ({ page }) => {

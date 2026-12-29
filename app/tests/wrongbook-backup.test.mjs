@@ -5,6 +5,7 @@ const backup = await import("../src/wrongbook-backup.ts");
 
 const question = {
   id: "question-1",
+  crop: { left: 0.1, top: 0, right: 1, bottom: 0.4 },
   prompt: "设 A 为三阶矩阵，证明命题。",
   answer: "证明过程",
   target: "考研数学",
@@ -175,4 +176,19 @@ test("rejects files and exports over 100 MB before reading image bytes", async (
 
   const oversizedQuestion = { ...question, image: { size: 79 * 1024 * 1024, type: "image/png" } };
   await assert.rejects(() => backup.createBackupBlob([oversizedQuestion]), /不能超过 100 MB/);
+});
+
+test("exports an empty typed image as a text-only record", async () => {
+  const image = new Blob([], { type: "image/png" });
+  const file = await backup.createBackupBlob([{ ...question, image }]);
+  const [restored] = await backup.parseBackupFile(file);
+  assert.equal(restored.image.size, 0);
+  assert.equal(restored.prompt, question.prompt);
+});
+
+test("keeps internal spaces only in the correction value", async () => {
+  const { checkCorrection } = await import("../src/answers.ts");
+  const row = { ...question, answer: "", ocr: "订 正 答 案 : New York" };
+  assert.equal(checkCorrection(row).answer, "New York");
+  assert.equal(checkCorrection({ ...row, ocr: "订正答案：无 法 确 定" }).answer, "");
 });
