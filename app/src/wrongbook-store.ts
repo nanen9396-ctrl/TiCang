@@ -86,3 +86,22 @@ export async function importQuestions(
     db.close();
   }
 }
+
+export async function writeGeneratedAnswer(question: StoredQuestion, generated: { answer: string; points: string }, signal: AbortSignal) {
+  const db = await database();
+  try {
+    const transaction = db.transaction("questions", "readwrite");
+    const done = transactionResult(transaction);
+    const store = transaction.objectStore("questions");
+    let updated: StoredQuestion | undefined;
+    const read = requestResult(store.get(question.id)).then((current: StoredQuestion | undefined) => {
+      if (signal.aborted || !current || current.answer || current.prompt !== question.prompt || current.ocr !== question.ocr) return;
+      updated = { ...current, ...generated, source: "AI 生成答案", verification: "待核对", answerAt: new Date().toISOString() };
+      return requestResult(store.put(updated));
+    });
+    await Promise.all([read, done]);
+    return updated;
+  } finally {
+    db.close();
+  }
+}

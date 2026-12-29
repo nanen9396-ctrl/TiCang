@@ -58,9 +58,11 @@ import {
   importQuestions as importStoredQuestions,
   listQuestions,
   updateQuestion,
+  writeGeneratedAnswer,
 } from "./wrongbook-store";
 import { dueFirst, filters, reasons, relatedTo, searchHit, tags } from "./search";
 import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import { solveQuestion } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
 import "./ticang-redesign.css";
@@ -108,6 +110,7 @@ type WrongbookSession = {
   pendingQuestionIds: ReadonlySet<string>;
   dataMutationPending: boolean;
   saveQuestion: (question: StoredQuestion) => Promise<void>;
+  saveGeneratedAnswer: typeof writeGeneratedAnswer;
   editQuestion: (question: StoredQuestion) => Promise<void>;
   removeQuestion: (id: string) => Promise<void>;
   importQuestionBatch: (questions: readonly StoredQuestion[]) => Promise<{ added: number; skipped: number }>;
@@ -181,7 +184,7 @@ function BankButton() {
 function Answer({ q }: { q: StoredQuestion }) {
   return <div className="answer show">
     <span className="a-label">{q.answer ? q.source || "历史答案" : pendingAnswer} {q.verification}</span>
-    <p>{q.answer || "无法确定 · 未接入解题服务，可在详情重试识别订正答案"}</p>
+    <p>{q.answer || "无法确定 · 可在详情核对原图、重试识别或补充答案"}</p>
     {q.source === "AI 生成答案" && <small>AI 生成，请对照原图核对，不保证全对</small>}
     {q.points && <p>{q.points}</p>}
     {q.image.size > 0 && <p>题干 · {q.prompt}</p>}
@@ -440,8 +443,10 @@ function libraryScreen(group: LibraryGroup): FlowScreen {
   };
 }
 
+const solverEnabled = import.meta.env.VITE_SOLVER_ENABLED === "true" && !Capacitor.isNativePlatform();
+
 function QuestionDetail({ question }: { question: StoredQuestion }) {
-  const { questions, pendingQuestionIds, dataMutationPending, editQuestion, removeQuestion } = useWrongbook();
+  const { questions, pendingQuestionIds, dataMutationPending, editQuestion, removeQuestion, saveGeneratedAnswer } = useWrongbook();
   const liveFlow = useFlow();
   const detailKey = useRef(liveFlow.current.key);
   const storedQuestion = questions.find((item) => item.id === question.id);
@@ -452,6 +457,13 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   const [verification, setVerification] = useState(question.verification);
   const [ocr, setOcr] = useState(question.ocr);
   const [source, setSource] = useState(question.source);
+  const [points, setPoints] = useState(question.points);
+  const solving = useRef<AbortController | null>(null);
+  const active = liveFlow.current.key === detailKey.current;
+  useEffect(() => {
+    if (!active) return;
+    return () => solving.current?.abort();
+  }, [active]);
   const retry = async () => {
     setBusy(true);
     setError("");
@@ -466,7 +478,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
         setSource(result.source);
       }
       setOcr(text);
-      setStatus(result.answer ? "已核对原图，请确认后保存修改" : "答案待生成 · 未找到明确订正，未接入解题服务");
+      setStatus(result.answer ? "已核对原图，请确认后保存修改" : "答案待生成 · 未找到明确订正");
     } catch {
       setError("识别失败，原图已保留，请重试");
       setStatus("");
@@ -499,6 +511,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     setVerification(storedQuestion.verification);
     setOcr(storedQuestion.ocr);
     setSource(storedQuestion.source);
+    setPoints(storedQuestion.points);
     setTarget(storedQuestion.target);
     setSubject(storedQuestion.subject);
     setQuestionType(storedQuestion.questionType);
@@ -509,6 +522,54 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   const clearFeedback = () => {
     setStatus("");
     setError("");
+  };
+
+  const generate = async () => {
+    if (!solverEnabled || controlsDisabled || solving.current || !storedQuestion || answer || storedQuestion.answer) return;
+    if (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr) {
+      setError("请先保存核对过的题干，再尝试解题");
+      return;
+    }
+    if (checkCorrection(storedQuestion).answer) {
+      setError("原图有明确订正，请优先重试识别订正答案");
+      return;
+    }
+    if (prompt.trim() === "原图题（待校对）") {
+      setError("请先根据原图补全题干并保存");
+      return;
+    }
+    if (!window.confirm("发送这道题的题干文字至已配置的外部解题服务？原图和个人笔记留在本机。")) return;
+    const controller = new AbortController();
+    solving.current = controller;
+    clearFeedback();
+    setBusy(true);
+    setStatus("答案待生成 · 正在请求解题…");
+    try {
+      const result = await solveQuestion(prompt, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.status === "uncertain") {
+        setStatus("答案待生成 · 无法确定，请核对题干后重试");
+        return;
+      }
+      const saved = await saveGeneratedAnswer(storedQuestion, result, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!saved) {
+        setStatus("本机题目已变化，请重新打开详情核对");
+        return;
+      }
+      setAnswer(saved.answer);
+      setSource(saved.source);
+      setPoints(saved.points);
+      setVerification(saved.verification);
+      setStatus("AI 生成答案已保存，等待核对");
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "解题失败，请重试");
+      setStatus("答案待生成 · 原图已保留");
+    } finally {
+      if (controller.signal.aborted) setStatus("答案待生成 · 已取消");
+      solving.current = null;
+      setBusy(false);
+    }
   };
 
   const save = async () => {
@@ -523,9 +584,9 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       ...(storedQuestion ?? question),
       prompt: prompt.trim(),
       answer: answer.trim(),
-      ocr, verification,
+      ocr, verification, points,
       source: !answer.trim() ? pendingAnswer : source,
-      answerAt: answer.trim() !== question.answer || verification !== question.verification ? new Date().toISOString() : (storedQuestion ?? question).answerAt,
+      answerAt: answer.trim() !== (storedQuestion ?? question).answer ? new Date().toISOString() : (storedQuestion ?? question).answerAt,
       target: normalizeClassification(target),
       subject: normalizeClassification(subject),
       questionType,
@@ -589,10 +650,18 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
           <KeyboardTextarea aria-label="正确答案" value={answer} disabled={controlsDisabled} onChange={(event) => {
             clearFeedback();
             setSource("用户修改");
+            setPoints(undefined);
             setVerification(undefined);
             setAnswer(event.target.value);
           }} rows={2} />
         </label>
+        {source === "AI 生成答案" && <p>AI 生成，请对照原图核对，不保证全对</p>}
+        {points && <p>{points}</p>}
+        {(!answer && solverEnabled) && <div className="choice-row">
+          <button className="choice-chip" type="button" disabled={controlsDisabled} onClick={generate}>尝试解题（发送题干）</button>
+          {solving.current && <button className="choice-chip" type="button" onClick={() => solving.current?.abort()}>取消解题</button>}
+        </div>}
+        {!answer && !solverEnabled && <p>答案待生成 · 当前未启用外部解题服务</p>}
         <div className="choice-row">
           {answer ? ["已确认", "存疑"].map(v => <button key={v} className="choice-chip" disabled={controlsDisabled}
             aria-pressed={verification === v} onClick={() => setVerification(v)}>{v}</button>)
@@ -724,7 +793,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
           <p>公式 / 手写可能出错，请对照原图修正</p>
           <button className="secondary-button" disabled={saving || !!recognition} onClick={reread}>{recognition || (crop ? "清空并重识原选区" : "清空并重识整图")}</button>
         </>}
-        <p>保存后本地查找明确订正。未接入解题服务，其余答案待生成。</p>
+        <p>保存后本地查找明确订正，其余答案待生成。</p>
         <section className="form-section" aria-labelledby="question-type-label">
           <h3 id="question-type-label">题型</h3>
           <div className="choice-row">
@@ -1608,6 +1677,16 @@ export default function Prototype() {
       finishQuestionMutation(question.id);
     }
   }, [beginQuestionMutation, finishQuestionMutation, loadState, showToast]);
+  const saveGeneratedAnswer: typeof writeGeneratedAnswer = useCallback(async (question, generated, signal) => {
+    if (!beginQuestionMutation(question.id)) return;
+    try {
+      const updated = await writeGeneratedAnswer(question, generated, signal);
+      if (updated) setQuestions(current => current.map(item => item.id === updated.id ? updated : item));
+      return updated;
+    } finally {
+      finishQuestionMutation(question.id);
+    }
+  }, [beginQuestionMutation, finishQuestionMutation]);
   const editQuestion = useCallback(async (question: StoredQuestion) => {
     if (!beginQuestionMutation(question.id)) throw new Error("Question mutation already pending");
     try {
@@ -1656,8 +1735,8 @@ export default function Prototype() {
     }
   }, [beginDataMutation, finishDataMutation, loadState]);
   const session = useMemo(
-    () => ({ bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions }),
-    [bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
+    () => ({ bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, saveGeneratedAnswer, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions }),
+    [bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, saveGeneratedAnswer, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
   );
 
   return <WrongbookContext.Provider value={session}><MotionConfig reducedMotion="user"><FlowStack initial={homeScreen} /></MotionConfig></WrongbookContext.Provider>;
