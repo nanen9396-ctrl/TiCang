@@ -270,3 +270,30 @@ test("failed challenges cannot spend another network's issuance allowance", asyn
   assert.equal((await issue({ address: "192.0.2.234" })).status, 200);
   assert.equal((await issue()).status, 429);
 });
+
+test("an upgrade carries forward daily and cumulative reservations exactly once", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL("../solver/budget.sql", import.meta.url), "utf8"));
+  db.exec(`UPDATE solve_budget SET day=date('now'), used_today=1, used_total=3,
+    daily_limit=10, total_limit=100, valid_until=unixepoch()+300`);
+  const migration = readFileSync(new URL("../solver/public-budget.sql", import.meta.url), "utf8");
+  db.exec(migration);
+  const policy = db.prepare("SELECT * FROM solve_public_policy").get();
+  assert.equal(policy.approved, 0);
+  assert.equal(policy.tokens_today, 1049600);
+  assert.equal(policy.tokens_total, 3148800);
+  assert.equal(policy.microusd_today, 315802);
+  assert.equal(policy.microusd_total, 947406);
+  db.exec(`UPDATE solve_public_policy SET approved=1, visitor_daily=1, reserve_tokens=1049600,
+    reserve_microusd=315802, daily_tokens=5000000, total_tokens=5000000,
+    daily_microusd=315802, total_microusd=2000000`);
+  const open = db.prepare("SELECT 1 FROM solve_admission");
+  assert.equal(open.get(), undefined);
+  db.exec("UPDATE solve_public_policy SET daily_microusd=631604, total_microusd=947406");
+  assert.equal(open.get(), undefined);
+  db.exec("UPDATE solve_public_policy SET total_microusd=2000000, tokens_total=3200000");
+  db.exec(migration);
+  assert.ok(open.get());
+  assert.equal(db.prepare("SELECT tokens_total FROM solve_public_policy").get().tokens_total, 3200000);
+});

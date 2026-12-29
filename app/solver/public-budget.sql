@@ -15,7 +15,14 @@ CREATE TABLE IF NOT EXISTS solve_public_policy (
   microusd_today INTEGER NOT NULL DEFAULT 0,
   microusd_total INTEGER NOT NULL DEFAULT 0
 ) STRICT;
-INSERT OR IGNORE INTO solve_public_policy (id) VALUES (1);
+-- The previous request-only ledger has no usage receipts. Charge its
+-- reservations at the conservative Flash floors once, preserving its UTC day.
+INSERT OR IGNORE INTO solve_public_policy (
+  id, day, tokens_today, tokens_total, microusd_today, microusd_total
+)
+SELECT id, day, used_today * 1049600, used_total * 1049600,
+       used_today * 315802, used_total * 315802
+FROM solve_budget WHERE id = 1;
 
 CREATE TABLE IF NOT EXISTS solve_tickets (
   digest TEXT PRIMARY KEY,
