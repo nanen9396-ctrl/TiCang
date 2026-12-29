@@ -643,6 +643,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       return;
     }
     setBusy(true);
+    const staleSolution = source === "AI 生成答案" && prompt.trim() !== (storedQuestion ?? question).prompt;
     const updated: StoredQuestion = {
       ...(storedQuestion ?? question),
       prompt: prompt.trim(),
@@ -658,8 +659,21 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       note: note.trim(),
       updatedAt: new Date().toISOString(),
     };
+    if (staleSolution) {
+      updated.answer = "";
+      updated.source = pendingAnswer;
+      updated.points = undefined;
+      updated.verification = undefined;
+      updated.answerAt = new Date().toISOString();
+    }
     try {
       await editQuestion(updated);
+      if (staleSolution) {
+        setAnswer("");
+        setSource(pendingAnswer);
+        setPoints(undefined);
+        setVerification(undefined);
+      }
       setTarget(updated.target);
       setSubject(updated.subject);
       if (questionsForGroup([question], "uncategorized").length && !questionsForGroup([updated], "uncategorized").length &&
