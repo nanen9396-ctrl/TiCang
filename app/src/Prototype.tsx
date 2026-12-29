@@ -65,8 +65,7 @@ import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, is
 import { useOfflineStatus } from "./offline-status";
 import type { OcrDetails } from "./ocr-quality";
 import { SolvePreview } from "./SolvePreview";
-import { humanToken } from "./turnstile";
-import { getSolveSite, solveQuestion } from "./solve-client";
+import { getSolveSite, solveQuestion, type SolveSite } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
 import "./ticang-redesign.css";
@@ -530,19 +529,19 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   });
   const solving = useRef<AbortController | null>(null);
   const verificationHost = useRef<HTMLDivElement>(null);
-  const [siteKey, setSiteKey] = useState<string | null>(null);
+  const [solveSite, setSolveSite] = useState<SolveSite | null>(null);
   const active = liveFlow.current.key === detailKey.current;
   useEffect(() => {
     if (!active) return;
     return () => solving.current?.abort();
   }, [active]);
   useEffect(() => {
-    if (!active || answer || !storedQuestion?.id || Capacitor.isNativePlatform()) return;
+    if (!active || answer || !storedQuestion?.id) return;
     const controller = new AbortController();
     async function refresh() {
       if (!navigator.onLine) return;
       const site = await getSolveSite(controller.signal);
-      if (!controller.signal.aborted) setSiteKey(site);
+      if (!controller.signal.aborted) setSolveSite(site);
     }
     void refresh();
     window.addEventListener("online", refresh);
@@ -613,7 +612,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   };
 
   const generate = async (image?: string) => {
-    if (!siteKey || !verificationHost.current || controlsDisabled || solving.current || !storedQuestion || answer || storedQuestion.answer) return;
+    if (!solveSite || !verificationHost.current || controlsDisabled || solving.current || !storedQuestion || answer || storedQuestion.answer) return;
     if (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr) {
       setError("请先保存核对过的题干，再尝试解题");
       return;
@@ -636,10 +635,8 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     try {
       if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
       if (!prompt.trim() || prompt.trim().length > 4000) throw new Error("请提供 1–4000 字的可核对题干");
-      const challenge = await humanToken(verificationHost.current, siteKey, controller.signal);
-      controller.signal.throwIfAborted();
-      setStatus("答案待生成 · 正在请求解题…");
-      const result = await solveQuestion(prompt, challenge, controller.signal, image);
+      const result = await solveQuestion(solveSite, verificationHost.current, prompt, controller.signal,
+        () => setStatus("答案待生成 · 正在请求解题…"), image);
       if (controller.signal.aborted) return;
       if (result.status === "uncertain") {
         setStatus("答案待生成 · 无法确定，请核对题干后重试");
@@ -771,7 +768,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
         </label>
         {source === "AI 生成答案" && <p>AI 生成，请对照原图核对，不保证全对</p>}
         {points && <p>{points}</p>}
-        {siteKey && !answer && active && !controlsDisabled && storedQuestion && !storedQuestion.answer &&
+        {solveSite && !answer && active && !controlsDisabled && storedQuestion && !storedQuestion.answer &&
           (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr || prompt.trim() === "原图题（待校对）"
             ? <p>请先核对题干并保存修改，再尝试解题。</p>
             : checkCorrection(storedQuestion).answer
@@ -779,7 +776,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
               : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
         {solving.current && <button className="choice-chip" type="button" onClick={() => solving.current?.abort()}>取消解题</button>}
         <div ref={verificationHost} />
-        {!answer && !siteKey && <p>答案待生成 · 云解题当前不可用</p>}
+        {!answer && !solveSite && <p>答案待生成 · 云解题当前不可用</p>}
         <div className="choice-row">
           {answer ? ["已确认", "存疑"].map(v => <button key={v} className="choice-chip" disabled={controlsDisabled}
             aria-pressed={verification === v} onClick={() => setVerification(v)}>{v}</button>)

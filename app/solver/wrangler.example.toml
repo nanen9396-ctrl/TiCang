@@ -8,11 +8,9 @@ preview_urls = false
 [observability]
 enabled = false
 
-[assets]
-directory = "../dist/client"
-run_worker_first = ["/api/solve", "/api/solve/*"]
-
 [vars]
+ANDROID_ENABLED = "false"
+WEB_ENABLED = "false"
 SOLVE_ENABLED = "false"
 SOLVE_ORIGIN = "https://ticang.example.com"
 TURNSTILE_SITE_KEY = ""

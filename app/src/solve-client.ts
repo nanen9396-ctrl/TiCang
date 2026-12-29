@@ -1,17 +1,52 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { humanToken } from "./turnstile";
+
+export type SolveSite = { origin: string; siteKey: string };
+const androidCheck = registerPlugin<{
+  configuration(): Promise<{ origin: string }>;
+  verify(input: { binding: string }): Promise<{ challenge: string }>;
+  cancel(input: { binding: string }): Promise<void>;
+}>("SolveCheck");
+
+const hex = (data: Uint8Array) => Array.from(data, n => n.toString(16).padStart(2, "0")).join("");
+
+async function authorize(site: SolveSite, host: HTMLElement, text: string, image: string | undefined, signal: AbortSignal) {
+  if (!site.origin) return { challenge: await humanToken(host, site.siteKey, signal) };
+  // Only the salted commitment goes to the isolated verification WebView.
+  const verifier = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const data = new TextEncoder().encode(JSON.stringify([verifier, text, image]));
+  const binding = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
+  signal.throwIfAborted();
+  const abort = () => { void androidCheck.cancel({ binding }).catch(() => {}); };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const { challenge } = await androidCheck.verify({ binding });
+    return { challenge, binding, verifier };
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export type Solution = { status: "solved"; answer: string; points: string } | { status: "uncertain" };
 
 const route = "/api/solve";
 
-export async function getSolveSite(signal: AbortSignal): Promise<string | null> {
+export async function getSolveSite(signal: AbortSignal): Promise<SolveSite | null> {
   try {
-    const response = await fetch(route + "/status", {
+    let origin = "";
+    if (Capacitor.isNativePlatform()) {
+      if (Capacitor.getPlatform() !== "android") return null;
+      origin = (await androidCheck.configuration()).origin;
+      if (!origin || !origin.startsWith("https://") || new URL(origin).origin !== origin) return null;
+    }
+    const response = await fetch(origin + route + "/status", {
       signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
-      cache: "no-store", redirect: "error",
+      cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
     });
     if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) return null;
     const data = await response.json();
     return data?.enabled === true && typeof data.siteKey === "string" &&
-      /^[a-zA-Z0-9_-]{1,128}$/.test(data.siteKey) ? data.siteKey : null;
+      /^[a-zA-Z0-9_-]{1,128}$/.test(data.siteKey) ? { origin, siteKey: data.siteKey } : null;
   } catch { return null; }
 }
 
@@ -25,24 +60,33 @@ function assertResponse(response: Response) {
   }
 }
 
-export async function solveQuestion(prompt: string, challenge: string, cancel: AbortSignal, image?: string): Promise<Solution> {
+export async function solveQuestion(
+  site: SolveSite, host: HTMLElement, prompt: string,
+  cancel: AbortSignal, onVerified: () => void, image?: string,
+): Promise<Solution> {
   const text = prompt.trim();
   if (!text || text.length > 4000) throw new Error("请提供 1–4000 字的可核对题干");
   if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
+  const { challenge, binding, verifier } = await authorize(site, host, text, image, cancel);
+  cancel.throwIfAborted();
+  onVerified();
   const timeout = AbortSignal.timeout(28_000);
   try {
     const signal = AbortSignal.any([cancel, timeout]);
-    const issued = await fetch(route + "/ticket", {
-      method: "POST", redirect: "error", signal, cache: "no-store",
+    const issued = await fetch(site.origin + route + "/ticket", {
+      method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal, cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ challenge }),
+      body: JSON.stringify({ challenge, binding }),
     });
     assertResponse(issued);
     const { ticket } = await issued.json();
     if (typeof ticket !== "string" || !/^[a-f0-9]{64}$/.test(ticket)) throw new Error("匿名凭证无效，请重试");
-    const response = await fetch(route, {
-      method: "POST", redirect: "error", signal, cache: "no-store",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + ticket },
+    const response = await fetch(site.origin + route, {
+      method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal, cache: "no-store",
+      headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + ticket,
+        ...(verifier && { "X-Ticang-Verifier": verifier }),
+      },
       body: JSON.stringify({ prompt: text, image }),
     });
     assertResponse(response);

@@ -184,3 +184,65 @@ test("disabled status leaves details usable without requesting a challenge", asy
   await expect(page.getByLabel("正确答案")).toBeEditable();
   expect(external).toBe(0);
 });
+
+test("Android bridge sends a fresh commitment only after consent, then redeems it for the approved crop", async ({page}) => {
+  const origin = "https://ticang.example";
+  const bindings: string[] = [];
+  await page.exposeFunction("recordBinding", (binding: string) => bindings.push(binding));
+  await page.addInitScript(api => {
+    Object.defineProperty(window, "androidBridge", { value: {} });
+    Object.defineProperty(window, "Capacitor", { writable: true, value: {
+      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel"].map(name => ({ name, rtype: "promise" })) }],
+      nativePromise: async (plugin: string, method: string, data: { binding: string }) => {
+        if (plugin !== "SolveCheck") return {};
+        if (method === "configuration") return { origin: api };
+        if (method !== "verify" || Object.keys(data).join() !== "binding") throw Error("unexpected bridge data");
+        const record = (window as Window & { recordBinding?: (value: string) => Promise<number> }).recordBinding!;
+        const attempt = await record(data.binding);
+        if (attempt === 1) throw new Error("校验取消，请重试");
+        return { challenge: "synthetic-android" };
+      },
+    } });
+  }, origin);
+  const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" };
+  await page.route(origin + "/api/solve/status", route => route.fulfill({ headers, json: { enabled: true, siteKey: "test" } }));
+  let issued = 0;
+  await page.route(origin + "/api/solve/ticket", route => {
+    expect(route.request().postDataJSON()).toEqual({ binding: bindings[1], challenge: "synthetic-android" });
+    issued++;
+    return route.fulfill({ headers, json: { ticket } });
+  });
+  await open(page);
+  const before = await saved(page);
+  await page.getByLabel("附上本题裁剪选区").check();
+  const preview = page.getByAltText("本次发送的选区");
+  await expect(preview).toHaveJSProperty("naturalWidth", 1280);
+  const image = await preview.getAttribute("src");
+  await page.route(origin + "/api/solve", async route => {
+    const request = route.request();
+    expect(request.postDataJSON()).toEqual({ prompt, image });
+    expect(request.headers().authorization).toBe("Bearer " + ticket);
+    const verifier = request.headers()["x-ticang-verifier"];
+    expect(verifier).toMatch(/^[0-9a-f]{64}$/);
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(JSON.stringify([verifier, prompt, image])).digest("hex")).toBe(bindings[1]);
+    return route.fulfill({ headers, json: solved });
+  });
+  const send = page.getByText("同意发送题干和预览选区");
+  page.once("dialog", d => d.dismiss());
+  await send.tap();
+  expect(bindings).toHaveLength(0);
+  page.on("dialog", d => d.accept());
+  await send.tap();
+  await expect(page.getByText(/校验取消/)).toBeVisible();
+  expect(issued).toBe(0);
+  expect(await saved(page)).toEqual(before);
+  // Cancelling discards crop consent, so the retry must explicitly opt in again.
+  await page.getByLabel("附上本题裁剪选区").check();
+  await expect(preview).toHaveAttribute("src", image!);
+  await send.tap();
+  await expect(page.getByLabel("正确答案")).toHaveValue(solved.answer);
+  expect(issued).toBe(1);
+  expect(new Set(bindings).size).toBe(2);
+  expect(await saved(page)).toMatchObject({ bytes: before.bytes, note: before.note, verification: "待核对" });
+});

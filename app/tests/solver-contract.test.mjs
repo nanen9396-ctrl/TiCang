@@ -26,7 +26,7 @@ function harness(t) {
       daily_microusd=40000000, total_microusd=40000000;`);
   const keys = [];
   const env = {
-    SOLVE_ENABLED: "true", SOLVE_ORIGIN: origin, DEEPSEEK_API_KEY: "model-secret-test",
+    WEB_ENABLED: "true", SOLVE_ENABLED: "true", SOLVE_ORIGIN: origin, DEEPSEEK_API_KEY: "model-secret-test",
     TURNSTILE_SITE_KEY: "public-test-key", TURNSTILE_SECRET_KEY: "turnstile-secret-test",
     SOLVE_EDGE_SECRET: "01".repeat(32),
     SOLVE_RATE_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: true }; } },
@@ -296,4 +296,54 @@ test("an upgrade carries forward daily and cumulative reservations exactly once"
   db.exec(migration);
   assert.ok(open.get());
   assert.equal(db.prepare("SELECT tokens_total FROM solve_public_policy").get().tokens_total, 3200000);
+});
+
+test("Android requires Siteverify action and cdata, verifier and exact payload, shares web quota", async t => {
+  const { env, issue, request, send, mock, calls, db, ticket } = harness(t);
+  const Origin = "https://localhost";
+  const android = { headers: { Origin } };
+  const verifier = "bc".repeat(32);
+  const question = { prompt: "合成题" };
+  const { digest } = await import("../solver/admission.mjs");
+  const binding = await digest(JSON.stringify([verifier, question.prompt, null]));
+  const proof = { binding, challenge: "mobile-test" };
+  assert.equal((await issue(android, proof)).status, 403);
+  env.ANDROID_ENABLED = "true";
+  const check = await request("/android-check");
+  assert.match(await check.text(), /ticang_android/);
+  assert.match(check.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
+  const preflight = await worker.fetch(new Request(origin + "/api/solve", { method: "OPTIONS", headers: { Origin } }), env);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), Origin);
+  assert.equal((await issue(android, proof)).status, 403);
+  const webTicket = await ticket();
+  const verified = { ...verification(), action: "ticang_android", cdata: binding };
+  for (const override of [{ cdata: "0".repeat(64) }, { action: "ticang_solve" }, { success: false }]) {
+    mock.verify = () => Response.json({ ...verified, ...override });
+    assert.equal((await issue(android, proof)).status, 403);
+  }
+  mock.verify = () => Response.json(verified);
+  assert.equal((await issue({ headers: { ...android.headers, "CF-Worker": "test" } }, proof)).status, 403);
+  assert.equal((await issue({ ...android, edge: false }, proof)).status, 403);
+  const mobile = (await (await issue(android, proof)).json()).ticket;
+  assert.match(mobile, /^[a-f0-9]{64}$/);
+  assert.equal((await issue(android, proof)).status, 429);
+  const headers = { Origin, "X-Ticang-Verifier": verifier };
+  assert.equal((await send(mobile, question, android)).status, 403);
+  assert.equal((await send(mobile, question)).status, 429);
+  assert.equal((await send(webTicket, question, { headers })).status, 429);
+  assert.equal((await send(mobile, question, { headers, address: "192.0.2.9" })).status, 429);
+  assert.equal((await send(mobile, question, { headers: { Origin, "X-Ticang-Verifier": "aa".repeat(32) } })).status, 429);
+  assert.equal((await send(mobile, { prompt: "替换题" }, { headers })).status, 429);
+  assert.equal(calls.length, 0);
+  db.exec("UPDATE solve_public_policy SET visitor_daily=1");
+  const replies = await Promise.all(Array.from({length: 8}, () => send(mobile, question, { headers })));
+  assert.equal(replies.filter(r => r.status === 200).length, 1);
+  assert.equal((await send(webTicket, question)).status, 429);
+  assert.equal(calls.length, 1);
+  assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 1);
+  env.WEB_ENABLED = "false";
+  assert.equal((await issue()).status, 503);
+  env.SOLVE_ENABLED = "false";
+  assert.equal((await request("/android-check")).status, 503);
 });

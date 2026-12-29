@@ -2,7 +2,7 @@ const ttl = 90;
 const action = "ticang_solve";
 const encoder = new TextEncoder();
 const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-const digest = async text => hex(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
+export const digest = async text => hex(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
 
 export function configured(env, url) {
   return env.SOLVE_ENABLED === "true" && env.DEEPSEEK_API_KEY?.trim() &&
@@ -52,7 +52,7 @@ export async function available(db) {
   return Boolean(await db.prepare("SELECT 1 AS open FROM solve_admission").first());
 }
 
-export async function issueTicket(db, visitor, challenge, request, settings, readJson) {
+export async function issueTicket(db, visitor, challenge, request, settings, readJson, binding) {
   if (!(await db.prepare("SELECT 1 AS open WHERE " + headroom).bind(visitor).first())) return null;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
   const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
@@ -68,23 +68,30 @@ export async function issueTicket(db, visitor, challenge, request, settings, rea
   signal.throwIfAborted();
   const age = Date.now() - Date.parse(result?.challenge_ts);
   if (result?.success !== true || result.hostname !== new URL(settings.SOLVE_ORIGIN).hostname ||
-      result.action !== action || !Number.isFinite(age) || age < -10_000 || age > 300_000) return false;
+      result.action !== (binding ? "ticang_android" : action) ||
+      (binding && result.cdata !== binding) || !Number.isFinite(age) || age < -10_000 || age > 300_000) return false;
   // Invalid challenges may only consume their own network's allowance.
   if (!(await settings.SOLVE_RATE_LIMIT.limit({ key: "issue:global" })).success) return null;
   const ticket = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const [id, challengeId] = await Promise.all([digest(ticket), digest(challenge)]);
+  const [id, challengeId] = await Promise.all([ticketDigest(ticket, binding), digest(challenge)]);
   const inserted = await db.prepare(`INSERT OR IGNORE INTO solve_tickets (digest, challenge_digest, visitor, expires)
     SELECT ?, ?, ?, unixepoch() + ? WHERE ${headroom}`)
     .bind(id, challengeId, visitor, ttl, visitor).run();
   return inserted.meta.changes === 1 ? ticket : null;
 }
 
-export async function reserve(db, ticket, visitor) {
+// Separate namespaces prevent exchanging a mobile ticket on the web route.
+// Never persist a request hash, verifier or clear ticket.
+function ticketDigest(ticket, binding) {
+  return digest(binding ? "android:" + ticket + ":" + binding : ticket);
+}
+
+export async function reserve(db, ticket, visitor, binding) {
   // D1 reports trigger writes in meta.changes. RETURNING identifies the
   // directly updated ticket independently of the number of quota writes.
   const result = await db.prepare(`UPDATE solve_tickets SET used=1
     WHERE digest=? AND visitor=? AND expires>unixepoch() AND used=0 AND ${headroom}
-    RETURNING used`).bind(await digest(ticket), visitor, visitor).first();
+    RETURNING used`).bind(await ticketDigest(ticket, binding), visitor, visitor).first();
   return result?.used === 1;
 }
 

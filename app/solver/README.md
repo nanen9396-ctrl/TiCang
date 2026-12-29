@@ -1,6 +1,33 @@
-# 题仓公开站 · 可选 DeepSeek 解题
+# 题仓 Android APK、可选解题 API 与比赛临时 Demo
 
-同一个 HTTPS 域名同时服务静态网页和同源解题接口。访客无需注册即可本地 OCR、录题、备份和复习。网页构建只有一份。云解题由 Worker 和 D1 控制，默认关闭，原生包始终使用本机模式。测试站与宣传站使用相同代码，按环境设置主机、Turnstile、独立数据库和额度。需要沿用访客的 IndexedDB 数据时，继续使用原来的浏览器源。
+正式客户端是 Android APK。OCR、原图、订正、手改、复习和备份留在本机。云解题默认关闭，未接入时普通题显示“答案待生成”。长期仅需一个受控 HTTPS API 域名。示例 Worker 不挂载前端静态资源，根路径返回 404。iOS 保持本机模式。
+
+## Android 构建与启用
+
+从 app 目录构建。先按下节安装锁定依赖。使用 JDK 21 和 Android SDK 36，需配置 ANDROID_HOME。以下命令生成仅供测试的 Debug APK。
+
+```sh
+pnpm run build
+pnpm run prepare:native
+pnpm exec cap sync android
+TICANG_ANDROID_ORIGIN='' bash android/gradlew -p android assembleDebug
+```
+
+- 产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。包名 `com.nanen9396.ticang`、versionCode 1、versionName 1.0。测试签名仅在隔离设备上安装。原用户升级须沿用原签名，按分发渠道要求提高版本号，先在应用内导出备份。卸载会清除本机题库。
+- 上线前由管理员确定专用 HTTPS API 域名。将最后一行的空值换成实际 `TICANG_ANDROID_ORIGIN='https://api.example.com'`，应与服务端 SOLVE_ORIGIN 完全一致，只接受小写域名、默认端口、无路径和尾斜杠。主机写入 Gradle BuildConfig，改域名须重新构建。没有配置的包不会请求云服务。正式包走仓库既有外部签名流程。客户端无需任何密钥。
+- 按下文设置 API、WAF、Turnstile 和预算。授权后先设 `ANDROID_ENABLED="true"`，保持 `WEB_ENABLED="false"`，最后打开 `SOLVE_ENABLED`。可独立关闭 Android 或总开关。配置齐全的 APK 在待生成题目详情联网读取服务状态，状态请求无题目内容。额度与批准开关由共享 D1 管理。仅在另行批准同源网页解题时启用 WEB_ENABLED，并另配同源静态资源，沿用同一账本及限流绑定。比赛静态包无需该开关。
+
+## Android 逐题校验
+
+1. 使用近期 Android System WebView，要求 WebMessageListener、Web Crypto、AbortSignal.any 和 timeout。缺少支持时保持本地模式。用户逐题确认后，本机产生 32 个随机字节作为本次临时校验值，用其十六进制文本、去首尾空白题干和已清理选区（无图为 null）的 JSON 数组计算 SHA-256。
+2. 单独的原生 WebView 打开固定 API 路径 `/api/solve/android-check`，只向该 HTTPS 源的主框架交付摘要。没有 Capacitor 数据桥、明文题干或题库访问入口。校验页设置 action 为 ticang_android，cData 为本次摘要。关闭或超时后销毁窗口。保持默认 User Agent，允许 challenges.cloudflare.com，禁用预放行 Cookie。仅在管理员批准后实测真实挑战。[移动端官方说明](https://developers.cloudflare.com/turnstile/get-started/mobile-implementation/) · [cData](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/widget-configurations/) · [服务端校验](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)
+3. APK 向 ticket 接口提交挑战与摘要。服务端核对 Siteverify 的主机、时效、action 和 cdata，签发 90 秒单次票据。解题 POST 使用 Bearer 票据、X-Ticang-Verifier 临时值和已核对题目。服务端重算摘要，将票据和摘要一起散列后在 D1 核销，同时检查当日网络和所有预留。网段变化或跨 UTC 日需重试。不得记录请求头、正文、票据、临时值、密钥或原始 IP。
+4. CORS 仅向 Capacitor 的 https://localhost 开放必要请求头。Origin 只负责选择传输路径。每次验证证明本次请求持有临时值，无法证明安装包签名或唯一设备身份。自行编写的客户端若完成真实挑战仍受相同预算约束。上线前核对不同版本的 WebView 对预检、真实挑战、取消、切网、CSP 和错误回退的行为。
+
+## 比赛 Demo 的发布与撤下
+
+- 从同一次构建打包 `dist/client` 的内容，根目录放 index.html。获准后可临时托管在独立的 HTTPS 静态源，支持 WASM 及 OCR 资源原始字节传输。使用专用空域名或子域，勿复用存有其他应用数据的源。无需 API、登录、Secret 或代理跳转，保持 /api/solve 路径不可用。用浏览器无痕窗口操作示例题。首次在线等待离线资源就绪后可断网刷新。
+- 比赛结束前提示需要保留数据的访客导出 .ticang.json，可在 APK 导入。撤掉临时静态项目及其预览入口、清理 CDN 缓存，确认新浏览器无法再打开。保留正式 API、D1、WAF 和按需启用的校验页。已缓存的离线网页可能仍可在旧设备打开，托管下架无法远程删除本地缓存和 IndexedDB。用户可在导出后清除该临时源的站点数据。
 
 ## 无密钥复跑
 
@@ -16,15 +43,15 @@ pnpm dlx wrangler@4.76.0 deploy --dry-run -c solver/wrangler.example.toml
 pnpm dlx wrangler@4.76.0 dev -c solver/wrangler.example.toml --local --ip 127.0.0.1 --port 8799
 ```
 
-打开本机 8799 端口即可使用题仓。`GET /api/solve/status` 与解题接口在示例配置中返回 503 和 `{"enabled":false}`。也可仅托管 `dist/client`，或者沿用仓库的 Sites 静态 Worker。只有后端返回启用状态，已保存题目的详情才会显示解题入口。原图和 OCR 功能无需访问解题接口。
+本机 8799 端口只提供 API。另开终端运行 `python3 -m http.server 4190 --bind 127.0.0.1 --directory dist/client` 可检查静态 Demo。`GET /api/solve/status` 与解题接口在示例配置中返回 503 和 `{"enabled":false}`。也可仅托管 `dist/client`，或者沿用仓库的 Sites 静态 Worker。只有后端返回启用状态，已保存题目的详情才会显示解题入口。原图和 OCR 功能无需访问解题接口。
 
 ## 公开域名配置
 
-以下线上步骤由获得部署授权的管理员执行。先让公开站以关闭状态运行。
+以下线上步骤由获得部署授权的管理员执行。先让 API 以关闭状态运行。
 
 1. 核实 DeepSeek 专用账户的调用权限、当前价格、余额或赠送额度、到期时间和独立消费上限。确认能发送核对后的题干及可选题图，核对学生资料、数据处理地域和保留政策，记录批准的用途与有效期。额度或授权无法核实时，保持关闭。预算只管理题仓通过该 D1 放行的请求，无法约束其他应用或账户用量。使用专用凭证，并停用自动充值。
 2. 建立一个专用 D1。所有使用同一份 DeepSeek 授权额度的生产版本和地区使用同一个写入库。依次执行 `solver/budget.sql` 和 `solver/public-budget.sql`；从旧方案升级前先停旧 Worker 的解题入口并排空在途请求。已有日/累计请求计数会保留，首次建公开策略时按每次 1,049,600 tokens、315,802 microUSD 补记历史预留并沿用 UTC 日期。重跑不会重置已有策略。启用前核对旧账单，如果历史实际消耗或核准的保守预留更高，须调高对应的 tokens_today、tokens_total、microusd_today、microusd_total。新策略默认关闭。复制 `solver/wrangler.example.toml` 到同目录下忽略提交的 `wrangler.toml`，填入数据库 ID 与名称、公开完整 HTTPS 源 `SOLVE_ORIGIN`（无尾斜杠）、Turnstile 公开 `TURNSTILE_SITE_KEY`。保持 `SOLVE_ENABLED = "false"`，禁用 workers.dev 与版本预览 URL，保留每小时清理及按路径调用 Worker 的配置。
-3. 将静态资源和 Worker 绑定到计划沿用的公开自定义域名。通常使用 **Workers & Pages → Settings → Domains & Routes → Custom Domain**。同一个域名只能按批准的发布流程切换，避免同时挂载一个绕过边缘校验的其他入口。Workers 路由仅服务三个 API，其他资源优先走静态服务。完整域名配置由站点管理员处理。[Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+3. 将 Worker 绑定到专用 API 自定义域名。通常使用 **Workers & Pages → Settings → Domains & Routes → Custom Domain**。同一个域名只能按批准的发布流程切换，避免同时挂载一个绕过边缘校验的其他入口。Worker 只提供状态、签发、解题和 Android 校验页面。完整域名配置由站点管理员处理。[Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 4. 在该域名所在 zone 的 **Security → WAF → Custom rules** 建一条 **Block** 规则。只限制解题前缀。直连访客的 `CF-Connecting-IP` 由 Cloudflare 提供；同区 Worker 子请求可修改该值，所以必须先阻断子请求。应用层还拒绝含 CF-Worker 标记和来自跨区 Worker 保留地址的请求。该标记在部分处理阶段不可见，必须用上述 WAF 字段阻断。关闭 Pseudo IPv4 的 Overwrite Headers 设置，保留原始 IPv6 前缀用于限流。上线前需确认此规则与 Worker 同时生效，规则改变时先停解题。[Worker 来源字段](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.worker.upstream_zone/) · [连接 IP 的边界](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip)
 
    ```text
@@ -33,7 +60,7 @@ pnpm dlx wrangler@4.76.0 dev -c solver/wrangler.example.toml --local --ip 127.0.
      (cf.worker.upstream_zone ne "" or ip.src eq 2a06:98c0:3600::103))
    ```
 
-5. 建一个 Turnstile **Managed** 小组件，把公开域名加入允许主机。保留 Worker 配置的 `SOLVE_RATE_LIMIT`。如该站的免费配额仍有可用 WAF 速率限制规则，可在相同路径对异常流量再做边缘拦截；D1 全局预算始终执行。禁用请求体记录、实时尾部日志、追踪与额外的第三方采样。示例关闭 Workers Observability。只有访客逐题同意后，网页才加载 Turnstile 的脚本。若站点另设 CSP，按官方说明允许 Turnstile 脚本与框架源。[Turnstile 配置](https://developers.cloudflare.com/turnstile/get-started/) · [CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/)
+5. 建一个 Turnstile **Managed** 小组件，只把受控 API 域名加入允许主机。保留 Worker 配置的 `SOLVE_RATE_LIMIT`。如该站的免费配额仍有可用 WAF 速率限制规则，可在相同路径对异常流量再做边缘拦截；D1 全局预算始终执行。禁用请求体记录、实时尾部日志、追踪与额外的第三方采样。示例关闭 Workers Observability。只有访客逐题同意后，校验页面才加载 Turnstile 的脚本。若站点另设 CSP，按官方说明允许 Turnstile 脚本与框架源。[Turnstile 配置](https://developers.cloudflare.com/turnstile/get-started/) · [CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/)
 6. 在 **Workers & Pages → Settings → Variables and Secrets** 以 **Secret** 写入 `DEEPSEEK_API_KEY`、`TURNSTILE_SECRET_KEY` 和 `SOLVE_EDGE_SECRET`。第三项使用独立的 32 随机字节，以 64 位十六进制文本保存。禁止将这三项写入前端、版本控制、命令参数或聊天。只把 Turnstile 的 site key 作为公开变量。限流身份密钥轮换会重置当日访客身份，建议在 UTC 换日后恢复，并保留全站预算计数。[Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 7. 先核对边缘规则能阻止 Worker 子请求、直接访客可使用本地功能、当前 Free 剩余额度充足。由审批人填写下节预算，以 UTC 到期时间为准，再切换 `SOLVE_ENABLED`。以后仅修改 D1 允许的访客日次数和预算。若另获真实联调许可，先只用合成题检查验证、来源和一次预算扣减。当前交付只验证了本地配置和隔离契约。
 
