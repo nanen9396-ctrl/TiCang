@@ -59,7 +59,8 @@ import {
   listQuestions,
   updateQuestion,
 } from "./wrongbook-store";
-import { formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import { dueFirst, filters, reasons, relatedTo, searchHit, tags } from "./search";
+import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
 import { checkCorrection, pendingAnswer } from "./answers";
 import "./ticang-redesign.css";
 
@@ -131,7 +132,8 @@ function ClassificationField({ field, label, presets, value, onChange, disabled 
   const { questions } = useWrongbook();
   const labelId = useId();
   const keyboard = useKeyboard();
-  const choices = [...new Set([...presets, ...questions.map((question) => normalizeClassification(question[field]))])];
+  const choices = [...new Set([...presets, ...questions.map((question) => normalizeClassification(question[field]))])]
+    .filter(choice => choice !== UNCATEGORIZED);
   return (
     <section className="form-section" aria-labelledby={labelId}>
       <h3 id={labelId}>{label}</h3>
@@ -273,21 +275,132 @@ function reviewScreen(queueIds: string[]): FlowScreen {
   };
 }
 
+function practice(flow: FlowControls, items: StoredQuestion[]) {
+  const ids = dueFirst(items).map(q => q.id);
+  flow.push(overlayScreen("practice", "组队复习", "提前练习答对不加速毕业，答错明天再练",
+    controls => <TodaySession ids={ids} finish={controls.pop} practiceMode />));
+}
+
+function ResultCard({ q, children, action }: { q: StoredQuestion; children?: ReactNode; action?: ReactNode }) {
+  const flow = useFlow();
+  return <article className="result">
+    <button className="result-summary" onClick={() => flow.push(questionScreen(q))}>
+      <StoredImage image={q.image} alt="原题缩略图" className="thumb" />
+      <span><small>{q.sample} {q.target} · {q.subject}</small>
+        <strong>{q.prompt.slice(0, 50)}</strong>
+        {children}
+        <small>{tags(q, new Date()).join(" · ")}</small>
+      </span>
+    </button>
+    <div className="result-actions">
+      <button onClick={() => practice(flow, [q])}>复习此题</button>
+      {action}
+    </div>
+  </article>;
+}
+
+function Related({ base }: { base: StoredQuestion }) {
+  const flow = useFlow();
+  const { questions } = useWrongbook();
+  const matches = relatedTo(base, questions);
+  return <>
+    {matches.length ? <button className="primary-button" onClick={() => practice(flow, [base, ...matches.map(m => m.q)])}>
+      连同原题组队复习 · {matches.length + 1}</button> : <p>暂无符合规则的同类题</p>}
+    {matches.map(({ q, why }) => <ResultCard key={q.id} q={q}><span>{why}</span></ResultCard>)}
+  </>;
+}
+
+function SearchResults({ items, query, change }: { items: StoredQuestion[]; query: string; change: (text: string) => void }) {
+  const flow = useFlow();
+  const [filter, setFilter] = useState("");
+  const [subject, setSubject] = useState("");
+  const [stem, setStem] = useState(false);
+  const now = new Date();
+  const hits = items.flatMap(q => {
+    if (subject && subject !== q.subject || filter && !tags(q, now).includes(filter)) return [];
+    const hit = searchHit(q, query.trim(), now, stem);
+    return hit ? [{q, hit}] : [];
+  });
+  const reset = (next: string, onlyStem = false) => {
+    setStem(onlyStem);
+    setFilter(next);
+    setSubject("");
+    if (next) change("");
+  };
+  return <section className="results">
+    <select aria-label="筛选科目" value={subject} onChange={event => setSubject(event.target.value)}>
+      <option value="">全部科目</option>
+      {[...new Set(items.map(q => q.subject))].map(s => <option key={s}>{s}</option>)}
+    </select>
+    <div className="choice-row">{filters.map(label =>
+      <button key={label} className="choice-chip" aria-pressed={filter === label}
+        onClick={() => setFilter(filter === label ? "" : label)}>{label}</button>)}
+      <button className="choice-chip" aria-pressed={stem} onClick={() => reset("", !stem)}>只搜题干</button>
+    </div>
+    <small>今天到期含逾期 · 最近添加为近 7 个自然日</small>
+    {hits.length ? <button className="primary-button" onClick={() => practice(flow, hits.map(h => h.q))}>复习这批 · {hits.length} 道</button>
+      : <><p>没有匹配的题目</p><div className="result-actions">
+        <button onClick={() => { reset(""); change(""); }}>放宽筛选</button>
+        <button onClick={() => reset("今天到期")}>看全部到期</button>
+      </div></>}
+    {hits.map(({ q, hit }) => <ResultCard q={q} key={q.id} action={
+      <button onClick={() => flow.push(overlayScreen("related", "同类题", "按科目、关键词或错因匹配", () => <Related base={q} />))}>同类题</button>}>
+      {hit.match && <span>{hit.field} · {hit.before}<mark>{hit.match}</mark>{hit.after}</span>}
+    </ResultCard>)}
+  </section>;
+}
+
+function Plan() {
+  const { questions, editQuestion, pendingQuestionIds } = useWrongbook();
+  const flow = useFlow();
+  const [note, setNote] = useState(() => localStorage.getItem("ticang.plan") ?? "");
+  const [status, setStatus] = useState("");
+  const [simulate, setSimulate] = useState(false);
+  const update = (value: string) => {
+    setNote(value);
+    try {
+      localStorage.setItem("ticang.plan", value);
+      setStatus("已保存到本机");
+    } catch { setStatus("本机保存失败，请重试"); }
+  };
+  const now = new Date();
+  const groups = planGroups(questions, now);
+  const simulated = groups[0].items.filter(q => isDue(q, localDay(now, 1)));
+  return <>
+    <div className="paper">
+      <KeyboardTextarea aria-label="我的复习计划" value={note} placeholder="写下自己的复习安排…" rows={4}
+        onChange={e => update(e.target.value)} />
+      <div><small role="status">{status}</small><button onClick={() => update("")}>清空便签</button></div>
+    </div>
+    <button className="secondary-button" onClick={() => setSimulate(!simulate)}>{simulate ? "退出模拟" : "模拟明天再次到期"}</button>
+    {simulate && <section><h3>模拟明天 · 新到期 {simulated.length} 道</h3>
+      <p>仅预览明天的排期，当前日期及记录不变。</p>
+      {simulated.map(q => <div className="result-summary" key={q.id}>
+        <StoredImage image={q.image} alt="明天到期原图" className="thumb" />{q.prompt}</div>)}
+    </section>}
+    {groups.map(({ label, items }, index) => <section key={label}>
+      <h3>{label} · {items.length} 道</h3>
+      {items.length ? <button className="primary-button" onClick={() => practice(flow, items)}>组队复习</button> : <p className="empty-note">暂无题目</p>}
+      {items.map(q => <ResultCard key={q.id} q={q} action={index === 2 &&
+        <button disabled={pendingQuestionIds.has(q.id)} onClick={async () => {
+          try {
+            await editQuestion(gradePractice(q, false, new Date()));
+            setStatus("已打回，明天再练");
+          } catch { setStatus("排期保存失败，请重试"); }
+        }}>打回没掌握</button>} />)}
+    </section>)}
+  </>;
+}
+
+function planScreen() {
+  return overlayScreen("plan", "复习计划", "本机自动保存 · 按本地自然日统计", () => <Plan />);
+}
+
 function LibraryView({ flow, group }: { flow: FlowControls; group: LibraryGroup }) {
   const { questions } = useWrongbook();
   const [query, setQuery] = useState("");
   const currentQuestions = questionsForGroup(questions, group.id);
   const isEmpty = currentQuestions.length === 0;
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleQuestions = currentQuestions.filter((question) => !normalizedQuery || [
-    question.prompt,
-    question.answer,
-    question.note,
-    question.target,
-    question.subject,
-    question.questionType,
-  ].some((value) => value.toLocaleLowerCase().includes(normalizedQuery)));
-
   return (
     <MobileScroll className="app-screen detail-page">
       <main className="detail-content">
@@ -304,20 +417,7 @@ function LibraryView({ flow, group }: { flow: FlowControls; group: LibraryGroup 
             <ShuffleIcon aria-hidden="true" />乱序刷题
           </button>
         </div>
-        {isEmpty ? (
-          <p className="empty-library">还没有错题，先拍照录入一道吧</p>
-        ) : visibleQuestions.length === 0 ? (
-          <p className="empty-library">没有找到匹配的错题</p>
-        ) : (
-          <section className="question-list" aria-label="错题列表">
-            {visibleQuestions.map((question, questionIndex) => (
-              <button className="question-row" type="button" key={question.id} onClick={() => flow.push(questionScreen(question))}>
-                <span>{String(questionIndex + 1).padStart(2, "0")}</span>
-                <div><strong>{question.prompt}</strong><small>{question.subject} · {question.questionType}</small></div>
-              </button>
-            ))}
-          </section>
-        )}
+        <SearchResults items={currentQuestions} query={query} change={setQuery} />
       </main>
     </MobileScroll>
   );
@@ -569,6 +669,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
     const question: StoredQuestion = {
       id: crypto.randomUUID(),
       prompt: prompt.trim() || "原图题（待校对）",
+      sample: image?.name.startsWith("示例-") ? "示例" : undefined,
       ocr, answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
       ...bank,
       questionType,
@@ -1062,7 +1163,7 @@ function QuestionCard({ question, now, open }: { question: StoredQuestion; now: 
   const state = questionStatus(question, now);
   return <button type="button" className="q-card" onClick={open}>
     <span className="q-meta"><QuestionTag question={question} /><span className="q-time num">{formatStudyDate(question.updatedAt ?? question.createdAt, now)}</span></span>
-    <span className="q-text">{question.prompt}</span>
+    <span className="q-text">{question.sample} {question.prompt}</span>
     <span className="q-foot"><span className={`status ${state}`}>{state === "good" ? "已掌握" : state === "mid" ? "有点模糊" : "还没掌握"}</span><span className="redo">查看错题</span></span>
   </button>;
 }
@@ -1096,8 +1197,10 @@ function CategoryDetail({ group, flow }: { group: LibraryGroup; flow: FlowContro
   </>;
 }
 
-function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () => void }) {
+function TodaySession({ ids: initialIds, finish, practiceMode }: { ids: string[]; finish: () => void; practiceMode?: boolean }) {
   const { questions, editQuestion, showToast } = useWrongbook();
+  const flow = useFlow();
+  const [reason, setReason] = useState("");
   const [ids, setIds] = useState(initialIds);
   const [index, setIndex] = useState(0);
   const [answer, setAnswer] = useState(false);
@@ -1112,10 +1215,11 @@ function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () =
     setBusy(true);
     setError("");
     try {
-      const next = reviewQuestion(q, mastered, new Date());
+      const next = (practiceMode ? gradePractice : reviewQuestion)(q, mastered, new Date());
       if (next !== q) {
-        await editQuestion(next);
+        await editQuestion(!mastered && reason ? { ...next, reason } : next);
       }
+      setReason("");
       setAnswer(false);
       setIndex((n) => n + 1);
     } catch {
@@ -1128,6 +1232,7 @@ function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () =
     }
   };
   if (!q) {
+    if (practiceMode) return <div className="rev-done show"><h3>本组复习完成</h3><button className="btn-review" onClick={finish}>返回列表</button></div>;
     const { due, todayDone, todaySelfMastered } = studyMetrics(questions, now);
     if (due.length) return <div className="rev-done show">
       <h3>本轮复习结束</h3>
@@ -1140,18 +1245,23 @@ function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () =
     return <div className="rev-done show">
       <div className="big"><CheckIcon /></div><h3>今日复习完成</h3>
       <p>{todayDone} 道全部过了一遍，其中 <b>{todaySelfMastered} 道</b>自评已掌握，{todayDone - todaySelfMastered} 道明天再出现。</p>
+      <button className="secondary-button" onClick={() => flow.push(planScreen())}>复习计划 · 模拟明天</button>
       <button type="button" className="btn-review" onClick={finish}>回到首页</button>
     </div>;
   }
   return <>
     <div className="rev-progress"><span className="track"><i style={{ width: `${percent(index, ids.length)}%` }} /></span><span className="num">{index + 1} / {ids.length}</span></div>
     <div className="flash">
-      <div className="q-meta"><QuestionTag question={q} /><span className="q-time num">已错 {wrongCount(q, now)} 次</span></div>
+      <div className="q-meta">{q.sample}<QuestionTag question={q} /><span className="q-time num">已错 {wrongCount(q, now)} 次</span></div>
       {!q.image.size && <p className="q-text">{q.prompt}</p>}
       {q.image.size > 0 && <StoredImage image={q.image} alt="原题图片" className="review-image" />}
       {answer ? <Answer q={q} />
         : <div className="btn-answer"><button type="button" onClick={() => setAnswer(true)}>显示答案</button></div>}
     </div>
+    {answer && <details className="mistakes" key={q.id}><summary>没掌握？选择错因（可跳过）{reason}</summary>
+      <div className="choice-row">{reasons.map(item => <button key={item} className="choice-chip"
+        aria-pressed={item === reason} onClick={() => setReason(item === reason ? "" : item)}>{item}</button>)}</div>
+    </details>}
     {answer && <div className="grade-row show"><button type="button" className="grade again" disabled={busy} onClick={() => void grade(false)}>还没掌握</button>
       <button type="button" className="grade ok" disabled={busy} onClick={() => void grade(true)}>已掌握</button></div>}
     {error && <p role="alert">{error}</p>}
@@ -1205,9 +1315,10 @@ function readProfile(): { name: string; goal: number } {
 }
 
 function HomeView({ flow }: { flow: FlowControls }) {
-  const { bank, questions, loadError, loadState, retryQuestionLoad, toast } = useWrongbook();
+  const { bank, showToast, questions, loadError, loadState, retryQuestionLoad, toast } = useWrongbook();
   const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("home");
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [motto, setMotto] = useState(randomMotto);
   const [profile, setProfile] = useState(readProfile);
   const [sheet, setSheet] = useState(false);
@@ -1237,6 +1348,14 @@ function HomeView({ flow }: { flow: FlowControls }) {
     keyboard.hide();
     if (bank) setSheet(true);
     else flow.push(bankScreen(() => setSheet(true)));
+  };
+  const example = async (name: string) => {
+    try {
+      const res = await fetch("/examples/" + name + ".png");
+      if (!res.ok) throw new Error();
+      const file = new File([await res.blob()], "示例-" + name + ".png", { type: "image/png" });
+      flow.push(scanScreen([file]));
+    } catch { showToast("示例加载失败，请重试"); }
   };
   const selectImages = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files ?? []);
@@ -1283,6 +1402,10 @@ function HomeView({ flow }: { flow: FlowControls }) {
         <div className="quick-row"><button type="button" className="quick" onClick={openSheet}><ImageIcon />相册导入</button>
           <button type="button" className="quick" onClick={() => bank ? flow.push(confirmScreen(null, "", true)) : openSheet()}><Pencil1Icon />手动录入</button></div>
         <label className="search"><MagnifyingGlassIcon /><KeyboardInput aria-label="搜索题库" placeholder="搜索题库或题目关键词" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+        <button className="search-toggle" onClick={() => { setSearchOpen(!(query || searchOpen)); if (query) setQuery(""); }}>
+          {query || searchOpen ? "收起搜索并清空" : "筛选错题 · 组队复习"}
+        </button>
+        {(query || searchOpen) && <SearchResults items={questions} query={query} change={v => { setQuery(v); setSearchOpen(true); }} />}
         <div className="sec-head"><h2>我的题库</h2><span className="more num">共 {questions.length} 道</span></div>
         <div className="cat-list">{shown.map((group) => {
           const stats = groupData(questions, group.id, now);
@@ -1302,13 +1425,11 @@ function HomeView({ flow }: { flow: FlowControls }) {
         <div className="page-head"><h1>复习</h1><p>按到期时间复习，少量多次效果更好。</p></div>
         <TodayCard metrics={metrics} now={now} review start={start} />
         <div className="sec-head"><h2>复习计划</h2></div>
-        <div className="cat-list">{[
-          { label: "明天到期", count: metrics.tomorrow, Icon: ClockIcon, color: "coral" },
-          { label: "本周内到期", count: metrics.weekDue, Icon: CalendarIcon, color: "amber" },
-          { label: "已掌握", count: metrics.mastered, Icon: CheckCircledIcon, color: "green" },
-        ].map(({ label, count, Icon, color }) =>
-          <div className="cat plan-row" key={label}><span className={`ic ${color}`}><Icon /></span><div className="c-main">
-            <div className="c-top"><span className="c-name">{label}</span></div><div className="c-sub num">{count} 道</div></div></div>)}</div>
+        <div className="cat-list">{planGroups(questions, now).map(({label, items}, i) => {
+          const Icon = [ClockIcon, CalendarIcon, CheckCircledIcon][i];
+          return <button key={label} className="cat plan-row" onClick={() => flow.push(planScreen())}>
+            <span className="ic blue"><Icon /></span><span className="c-main">{label} · {items.length} 道</span><ChevronRightIcon /></button>;
+        })}</div>
         <div className="sec-head"><h2>总错的题</h2><span className="more">错 3 次以上</span></div>
         {questionCards(metrics.weak, "暂无反复做错的题")}
       </>}
@@ -1351,6 +1472,10 @@ function HomeView({ flow }: { flow: FlowControls }) {
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => cameraInput.current?.click()}><span className="ic blue"><StudyIcon name="camera" /></span><span>拍照录入<small>框选题目，离线识别</small></span></button></Dialog.Close>
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => albumInput.current?.click()}><span className="ic teal"><ImageIcon /></span><span>从相册选择<small>支持一次多选批量导入</small></span></button></Dialog.Close>
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => flow.push(confirmScreen(null, "", true))}><span className="ic amber"><Pencil1Icon /></span><span>手动输入<small>打字或粘贴题目文字</small></span></button></Dialog.Close>
+        <div className="result-actions">
+          <Dialog.Close asChild><button onClick={() => example("print")}>示例 · 印刷订正题</button></Dialog.Close>
+          <Dialog.Close asChild><button onClick={() => example("formula")}>示例 · 公式题</button></Dialog.Close>
+        </div>
         <Dialog.Close asChild><button className="sheet-cancel" type="button">取消</button></Dialog.Close>
       </Dialog.Content>
     </Dialog.Root>

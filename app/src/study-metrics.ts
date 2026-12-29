@@ -5,7 +5,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 
 export const dayKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
-function calendarDay(date: Date, offset = 0): Date {
+export function calendarDay(date: Date, offset = 0): Date {
   const day = new Date(date);
   day.setDate(day.getDate() + offset);
   day.setHours(0, 0, 0, 0);
@@ -42,7 +42,7 @@ export function wrongCount(question: StoredQuestion, now: Date): number {
   return reviewsThrough(question, now).filter(({ mastered }) => !mastered).length;
 }
 
-function nextReviewDay(question: StoredQuestion): Date | null {
+export function nextReviewDay(question: StoredQuestion): Date | null {
   const reviews = question.reviews ?? [];
   const last = reviews.at(-1);
   if (!last) return calendarDay(new Date(question.createdAt));
@@ -126,4 +126,24 @@ export function formatStudyDate(iso: string | undefined, now: Date): string {
   if (dayKey(date) === dayKey(calendarDay(now, -1))) return `昨天 ${time}`;
   if (date >= calendarDay(now, -6) && date <= now) return `周${weekdays[date.getDay()]}`;
   return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+// Early practice cannot accelerate graduation. A miss always schedules tomorrow.
+export function gradePractice(q: StoredQuestion, mastered: boolean, now: Date) {
+  if (mastered || isDue(q, now)) return reviewQuestion(q, mastered, now);
+  if (Date.parse(q.reviews?.at(-1)?.at ?? q.createdAt) >= now.getTime()) return q;
+  return { ...q, reviews: [...(q.reviews ?? []), { at: now.toISOString(), mastered }] };
+}
+
+export function planGroups(questions: StoredQuestion[], now: Date) {
+  const tomorrow = calendarDay(now, 1);
+  const week = questions.filter(q => {
+    const date = nextReviewDay(q);
+    return date && date >= tomorrow && date < calendarDay(now, 8);
+  });
+  return [
+    { label: "明天到期", items: week.filter(q => nextReviewDay(q)?.getTime() === tomorrow.getTime()) },
+    { label: "未来7天内到期（含明天）", items: week },
+    { label: "已掌握", items: questions.filter(q => questionMastered(q, now)) },
+  ];
 }
