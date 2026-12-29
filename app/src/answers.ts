@@ -6,8 +6,13 @@ export const pendingAnswer = "答案待生成";
 export function checkCorrection(question: StoredQuestion): StoredQuestion {
   if (question.answer || !question.image.size) return question;
   const candidates = question.ocr?.split(/\r?\n/).flatMap(line => {
-    const match = /^(?:老师订正|教师订正|订正答案|已改正答案|更正答案)[:：](.{1,100})$/.exec(line.replace(/\s/g, ""));
-    return match && !/[?？]|待定|未知|无法确定/.test(match[1]) ? [match[1]] : [];
+    const colon = line.search(/[:：]/);
+    if (colon < 0) return [];
+    const label = line.slice(0, colon).replace(/\s/g, "");
+    if (!/^(?:老师订正|教师订正|订正答案|已改正答案|更正答案)$/.test(label)) return [];
+    const value = line.slice(colon + 1).trim();
+    if (!value || value.length > 100 || /[?？]|待定|未知|无法确定/.test(value.replace(/\s/g, ""))) return [];
+    return [value];
   });
   const answer = candidates?.length === 1 ? candidates[0] : "";
   return {
