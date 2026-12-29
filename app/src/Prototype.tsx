@@ -1013,6 +1013,7 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
 
   useEffect(() => {
     setCrop(null);
+    setAdjustments({ contrast: false, rotation: 0, enlarge: false });
     setDimensions(null);
     cropGesture.current = null;
     if (!image) {
