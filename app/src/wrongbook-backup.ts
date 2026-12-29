@@ -126,7 +126,7 @@ export async function createBackupBlob(
   for (const question of questions) {
     encodedQuestions.push({
       ...question,
-      image: question.image.size === 0 && question.image.type === ""
+      image: question.image.size === 0
         ? null
         : { type: question.image.type, base64: await blobToBase64(question.image) },
     });

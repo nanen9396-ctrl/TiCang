@@ -673,7 +673,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
 
   const save = async () => {
     if (!bank || savingRef.current || !stillEditing.current || recognition) return;
-    if (!image && !prompt.trim()) {
+    if (!image?.size && !prompt.trim()) {
       setError("请填写题目文字");
       return;
     }
@@ -765,6 +765,7 @@ type ScanTask = { abort: () => void };
 
 function imageSelectionError(files: File[]): string {
   if (files.some((file) => !file.type.startsWith("image/"))) return "请选择图片文件";
+  if (files.some(file => !file.size)) return "图片为空，请重新选择";
   if (files.some((file) => file.size > MAX_IMAGE_BYTES)) return "图片不能超过 10 MB";
   return "";
 }
