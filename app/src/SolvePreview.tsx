@@ -72,7 +72,7 @@ export function SolvePreview({ question, send }: {
   return <section className="form-section">
     <h3>DeepSeek · 本次发送预览</h3>
     <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{question.prompt.trim()}</p>
-    <p>请先遮挡姓名、学校等个人信息，检查题干和选区。个人笔记与其他题目留在本机。</p>
+    <p>请先遮挡姓名、学校等个人信息，检查题干和选区。个人笔记与其他题目留在本机。发送前需通过 Cloudflare Turnstile 人机校验。</p>
     {question.image.size > 0 && <label className="choice-chip">
       <input type="checkbox" checked={include} onChange={event => {
         reset();

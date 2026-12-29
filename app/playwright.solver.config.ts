@@ -12,7 +12,6 @@ export default defineConfig({
   },
   webServer: {
     command: "pnpm exec vite --host 127.0.0.1 --port 4189 --strictPort",
-    env: { VITE_SOLVER_ENABLED: "true" },
     url: "http://127.0.0.1:4189",
   },
 });

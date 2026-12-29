@@ -49,17 +49,36 @@ async function saved(page: Page) {
   });
 }
 
+const ticket = "a".repeat(64);
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     return url.origin === "http://127.0.0.1:4189" && url.pathname !== "/api/solve"
       ? route.continue() : route.abort();
   });
+  await page.route("**/api/solve/status", route => route.fulfill({ json: { enabled: true, siteKey: "test-site" } }));
+  await page.route("**/api/solve/ticket", route => {
+    expect(route.request().postDataJSON()).toEqual({ challenge: "mock-challenge" });
+    return route.fulfill({ json: { ticket } });
+  });
+  await page.route("https://challenges.cloudflare.com/**", route => route.fulfill({
+    contentType: "application/javascript",
+    body: `window.turnstile = {
+      render: (_host, options) => {
+        if (options.sitekey !== "test-site" || options.action !== "ticang_solve") throw Error("invalid widget");
+        queueMicrotask(() => options.callback("mock-challenge"));
+        return "test-widget";
+      },
+      remove: () => {},
+    };`,
+  }));
 });
 
 test("no consent, offline and text-only uncertainty preserve local image and notes", async ({page, context}) => {
   const calls = [];
   await page.route("**/api/solve", route => {
+    expect(route.request().headers().authorization).toBe("Bearer " + ticket);
     calls.push(route.request().postDataJSON());
     return route.fulfill({ json: { status: "uncertain" } });
   });
@@ -128,7 +147,7 @@ test("a correction or later user answer wins at the IndexedDB write boundary", a
   expect((await saved(page)).answer).toBe("用户改错");
 });
 
-test("cancel pending text request and retry after denied access", async ({page}) => {
+test("cancel pending text request and retry after denied anonymous credential", async ({page}) => {
   await open(page);
   const initial = await saved(page);
   page.on("dialog", d => d.accept());
@@ -148,6 +167,20 @@ test("cancel pending text request and retry after denied access", async ({page})
   await expect(page.getByText(/已取消/)).toBeVisible();
   gate.resolve();
   await send.tap();
-  await expect(page.getByText(/请登录获授权/)).toBeVisible();
+  await expect(page.getByText(/人机校验或匿名凭证未通过/)).toBeVisible();
   expect(await saved(page)).toEqual(initial);
+});
+
+
+test("disabled status leaves details usable without requesting a challenge", async ({ page }) => {
+  let external = 0;
+  page.on("request", request => {
+    if (request.url().startsWith("https://challenges.cloudflare.com")) external++;
+  });
+  await page.route("**/api/solve/status", route => route.fulfill({ json: { enabled: false } }));
+  await open(page);
+  await expect(page.getByText(/云解题当前不可用/)).toBeVisible();
+  await expect(page.getByText("同意仅发送题干")).toHaveCount(0);
+  await expect(page.getByLabel("正确答案")).toBeEditable();
+  expect(external).toBe(0);
 });

@@ -65,7 +65,8 @@ import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, is
 import { useOfflineStatus } from "./offline-status";
 import type { OcrDetails } from "./ocr-quality";
 import { SolvePreview } from "./SolvePreview";
-import { solveQuestion } from "./solve-client";
+import { humanToken } from "./turnstile";
+import { getSolveSite, solveQuestion } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
 import "./ticang-redesign.css";
@@ -483,7 +484,6 @@ function libraryScreen(group: LibraryGroup): FlowScreen {
   };
 }
 
-const solverEnabled = import.meta.env.VITE_SOLVER_ENABLED === "true" && !Capacitor.isNativePlatform();
 
 type FormulaNotes = { workingAnswer: string; latexNote: string };
 
@@ -529,11 +529,28 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     workingAnswer: question.workingAnswer ?? "", latexNote: question.latexNote ?? "",
   });
   const solving = useRef<AbortController | null>(null);
+  const verificationHost = useRef<HTMLDivElement>(null);
+  const [siteKey, setSiteKey] = useState<string | null>(null);
   const active = liveFlow.current.key === detailKey.current;
   useEffect(() => {
     if (!active) return;
     return () => solving.current?.abort();
   }, [active]);
+  useEffect(() => {
+    if (!active || answer || !storedQuestion?.id || Capacitor.isNativePlatform()) return;
+    const controller = new AbortController();
+    async function refresh() {
+      if (!navigator.onLine) return;
+      const site = await getSolveSite(controller.signal);
+      if (!controller.signal.aborted) setSiteKey(site);
+    }
+    void refresh();
+    window.addEventListener("online", refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", refresh);
+    };
+  }, [active, answer, storedQuestion?.id]);
   const retry = async () => {
     setBusy(true);
     setError("");
@@ -596,7 +613,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   };
 
   const generate = async (image?: string) => {
-    if (!solverEnabled || controlsDisabled || solving.current || !storedQuestion || answer || storedQuestion.answer) return;
+    if (!siteKey || !verificationHost.current || controlsDisabled || solving.current || !storedQuestion || answer || storedQuestion.answer) return;
     if (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr) {
       setError("请先保存核对过的题干，再尝试解题");
       return;
@@ -610,14 +627,19 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       return;
     }
     const scope = image ? "题干和预览选区" : "题干文字";
-    if (!window.confirm(`确认将本题的${scope}发送至 DeepSeek？请确保已遮挡个人信息。`)) return;
+    if (!window.confirm(`本次先经 Cloudflare Turnstile 人机校验，再将本题的${scope}发送至 DeepSeek。确认已遮挡个人信息并同意？`)) return;
     const controller = new AbortController();
     solving.current = controller;
     clearFeedback();
     setBusy(true);
-    setStatus("答案待生成 · 正在请求解题…");
+    setStatus("答案待生成 · 正在人机校验…");
     try {
-      const result = await solveQuestion(prompt, controller.signal, image);
+      if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
+      if (!prompt.trim() || prompt.trim().length > 4000) throw new Error("请提供 1–4000 字的可核对题干");
+      const challenge = await humanToken(verificationHost.current, siteKey, controller.signal);
+      controller.signal.throwIfAborted();
+      setStatus("答案待生成 · 正在请求解题…");
+      const result = await solveQuestion(prompt, challenge, controller.signal, image);
       if (controller.signal.aborted) return;
       if (result.status === "uncertain") {
         setStatus("答案待生成 · 无法确定，请核对题干后重试");
@@ -749,14 +771,15 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
         </label>
         {source === "AI 生成答案" && <p>AI 生成，请对照原图核对，不保证全对</p>}
         {points && <p>{points}</p>}
-        {solverEnabled && !answer && active && !controlsDisabled && storedQuestion && !storedQuestion.answer &&
+        {siteKey && !answer && active && !controlsDisabled && storedQuestion && !storedQuestion.answer &&
           (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr || prompt.trim() === "原图题（待校对）"
             ? <p>请先核对题干并保存修改，再尝试解题。</p>
             : checkCorrection(storedQuestion).answer
               ? <p>原图有明确订正，请优先重试识别订正答案。</p>
               : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
         {solving.current && <button className="choice-chip" type="button" onClick={() => solving.current?.abort()}>取消解题</button>}
-        {!answer && !solverEnabled && <p>答案待生成 · 当前未启用外部解题服务</p>}
+        <div ref={verificationHost} />
+        {!answer && !siteKey && <p>答案待生成 · 云解题当前不可用</p>}
         <div className="choice-row">
           {answer ? ["已确认", "存疑"].map(v => <button key={v} className="choice-chip" disabled={controlsDisabled}
             aria-pressed={verification === v} onClick={() => setVerification(v)}>{v}</button>)

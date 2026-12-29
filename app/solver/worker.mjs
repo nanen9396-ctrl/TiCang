@@ -1,8 +1,10 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { available, configured, issueTicket, prune, reserve, visitorKey } from "./admission.mjs";
 import { cleanJpeg } from "../src/solve-image.ts";
 import { completion, solution } from "./deepseek.mjs";
 
 const route = "/api/solve";
+const status = route + "/status";
+const ticketRoute = route + "/ticket";
 const maxBytes = 720_000;
 const upstreamTimeout = 20_000;
 
@@ -29,68 +31,72 @@ async function readJson(stream, limit) {
   }
 }
 
-const reserve = `UPDATE solve_budget
-  SET used_total = used_total + 1,
-      used_today = CASE WHEN day = date('now') THEN used_today + 1 ELSE 1 END,
-      day = date('now')
-  WHERE id = 1 AND valid_until > unixepoch()
-    AND daily_limit > 0 AND used_total < total_limit
-    AND (day < date('now') OR (day = date('now') AND used_today < daily_limit))`;
-
-function configured(env, url) {
-  return env.SOLVE_ENABLED === "true" && env.DEEPSEEK_API_KEY?.trim() &&
-    env.SOLVE_RATE_LIMIT?.limit && env.BUDGET?.prepare &&
-    /^[a-z0-9-]+$/.test(env.ACCESS_TEAM ?? "") && env.ACCESS_AUD?.trim() &&
-    url.protocol === "https:" && url.origin === env.SOLVE_ORIGIN;
-}
-
-async function authorized(request, env) {
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!token) return false;
-  const issuer = "https://" + env.ACCESS_TEAM + ".cloudflareaccess.com";
-  const keys = createRemoteJWKSet(new URL(issuer + "/cdn-cgi/access/certs"), { timeoutDuration: 3000 });
-  try {
-    await jwtVerify(token, keys, {
-      issuer, audience: env.ACCESS_AUD, algorithms: ["RS256"], requiredClaims: ["exp", "sub"],
-    });
-    return true;
-  } catch { return false; }
-}
-
 export default {
+  async scheduled(_event, env) {
+    if (env.BUDGET) await prune(env.BUDGET);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname !== route) return json({ error: "not_found" }, 404);
+    if (![route, status, ticketRoute].includes(url.pathname)) return json({ error: "not_found" }, 404);
     if (!configured(env, url)) return json({ enabled: false }, 503);
-    if (request.method !== "POST") return json({ error: "method" }, 405);
-    if (request.headers.get("Origin") !== env.SOLVE_ORIGIN || !(await authorized(request, env))) {
-      return json({ error: "access" }, 403);
+    if (url.pathname === status) {
+      if (request.method !== "GET") return json({ error: "method" }, 405);
+      try {
+        return await available(env.BUDGET)
+          ? json({ enabled: true, siteKey: env.TURNSTILE_SITE_KEY }) : json({ enabled: false });
+      } catch { return json({ enabled: false }, 503); }
     }
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    if (request.headers.get("Origin") !== env.SOLVE_ORIGIN) return json({ error: "origin" }, 403);
     if (request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json") {
       return json({ error: "content_type" }, 415);
     }
-    let prompt, image;
+    const issue = url.pathname === ticketRoute;
+    const ticket = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    if (!issue && !ticket) return json({ error: "ticket" }, 403);
+
+    let visitor;
     try {
-      const body = await readJson(request.body, maxBytes);
-      if (typeof body?.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 4000 ||
-          Object.keys(body).some(key => key !== "prompt" && key !== "image")) {
-        return json({ error: "invalid_question" }, 400);
+      visitor = await visitorKey(request, env.SOLVE_EDGE_SECRET);
+      if (!visitor) return json({ error: "edge" }, 403);
+      const group = issue ? "issue" : "solve";
+      if (!(await env.SOLVE_RATE_LIMIT.limit({ key: group + ":" + visitor })).success) {
+        return json({ error: "rate_limit" }, 429);
       }
-      prompt = body.prompt.trim();
-      if ("image" in body) image = cleanJpeg(body.image);
+      if (issue && !(await env.SOLVE_RATE_LIMIT.limit({ key: "issue:global" })).success) {
+        return json({ error: "rate_limit" }, 429);
+      }
+    } catch { return json({ error: "unavailable" }, 503); }
+
+    let body, prompt, image;
+    try {
+      body = await readJson(request.body, issue ? 2200 : maxBytes);
+      if (issue) {
+        if (typeof body?.challenge !== "string" || !body.challenge || body.challenge.length > 2048 ||
+            Object.keys(body).length !== 1) return json({ error: "invalid_challenge" }, 400);
+      } else {
+        if (typeof body?.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 4000 ||
+            Object.keys(body).some(key => key !== "prompt" && key !== "image")) {
+          return json({ error: "invalid_question" }, 400);
+        }
+        prompt = body.prompt.trim();
+        if ("image" in body) image = cleanJpeg(body.image);
+      }
     } catch (error) {
-      return json({ error: "invalid_question" }, error instanceof RangeError ? 413 : 400);
+      return json({ error: "invalid_request" }, error instanceof RangeError ? 413 : 400);
     }
     try {
       if (request.signal.aborted) return json({ error: "cancelled" }, 499);
-      if (!(await env.SOLVE_RATE_LIMIT.limit({ key: "solve" })).success) {
-        return json({ error: "rate_limit" }, 429);
+      if (issue) {
+        const credential = await issueTicket(env.BUDGET, visitor, body.challenge, request, env, readJson);
+        if (credential === false) return json({ error: "challenge" }, 403);
+        return credential ? json({ ticket: credential }) : json({ error: "limited" }, 429);
       }
-      // Single conditional write at the D1 primary, including concurrent regions.
-      // Never refund a reservation: a disconnected upstream can still bill.
-      const result = await env.BUDGET.prepare(reserve).run();
-      if (result.meta.changes !== 1) return json({ error: "budget" }, 429);
-    } catch { return json({ error: "unavailable" }, 503); }
+      if (!(await reserve(env.BUDGET, ticket, visitor))) return json({ error: "limited" }, 429);
+    } catch {
+      return request.signal.aborted ? json({ error: "cancelled" }, 499) : json({ error: "unavailable" }, 503);
+    }
 
     const timeout = AbortSignal.timeout(upstreamTimeout);
     const signal = AbortSignal.any([request.signal, timeout]);
