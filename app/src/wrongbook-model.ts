@@ -26,6 +26,13 @@ export type StoredQuestion = {
   id: string;
   prompt: string;
   answer: string;
+  ocr?: string;
+  source?: string;
+  answerAt?: string;
+  verification?: string;
+  points?: string;
+  reason?: string;
+  sample?: string;
   target: string;
   subject: string;
   questionType: QuestionType;

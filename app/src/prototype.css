@@ -825,3 +825,17 @@ button.question-row {
 .scan-crop-keyboard { font-size: 11px !important; margin-top: 8px !important; }
 .scan-crop-reset { margin-top: 14px; padding: 10px 16px; border: 1px solid #7da6ff; border-radius: 12px; color: #fff; background: #102654; }
 .device-screen .scan-crop-surface button:focus-visible, .device-screen .scan-crop-reset:focus-visible { outline: 2px solid #fff !important; outline-offset: -4px; }
+
+.bank-button {
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  width: 100%;
+  min-height: 44px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  border: none;
+}
+.app-header { grid-template-columns: 44px minmax(0,1fr) 44px; }
+.flash .review-image, .review-card .review-image { max-height: none; }

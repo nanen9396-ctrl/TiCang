@@ -60,6 +60,7 @@ import {
   updateQuestion,
 } from "./wrongbook-store";
 import { formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
+import { checkCorrection, pendingAnswer } from "./answers";
 import "./ticang-redesign.css";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -83,7 +84,19 @@ function StudyIcon({ name }: { name: keyof typeof studyIcons }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{studyIcons[name]}</svg>;
 }
 
+type Bank = { target: string; subject: string };
+function readBank(): Bank | null {
+  try {
+    const bank = JSON.parse(localStorage.getItem("ticang.bank") ?? "null");
+    if (typeof bank?.target === "string" && typeof bank.subject === "string" &&
+        ![bank.target, bank.subject].some(v => normalizeClassification(v) === UNCATEGORIZED)) return bank;
+  } catch { /* use the picker */ }
+  return null;
+}
+
 type WrongbookSession = {
+  bank: Bank | null;
+  chooseBank: (bank: Bank) => void;
   questions: StoredQuestion[];
   loadState: "loading" | "ready" | "error";
   loadError: string;
@@ -134,6 +147,45 @@ function ClassificationField({ field, label, presets, value, onChange, disabled 
   );
 }
 
+function BankPicker({ done }: { done: () => void }) {
+  const { bank, chooseBank } = useWrongbook();
+  const [target, setTarget] = useState(bank?.target ?? "");
+  const [subject, setSubject] = useState(bank?.subject ?? "");
+  return <main className="confirm-content">
+    <ClassificationField field="target" label="题库" presets={targetChoices} value={target} onChange={setTarget} />
+    <ClassificationField field="subject" label="科目" presets={subjectChoices} value={subject} onChange={setSubject} />
+    <button className="primary-button" disabled={[target, subject].some(v => normalizeClassification(v) === UNCATEGORIZED)}
+      onClick={() => {
+        chooseBank({ target: target.trim(), subject: subject.trim() });
+        done();
+      }}>使用这个题库</button>
+  </main>;
+}
+
+function bankScreen(after?: () => void): FlowScreen {
+  return overlayScreen("bank", "选择题库与科目", "连续录入会沿用本次选择", flow =>
+    <BankPicker done={() => { flow.pop(); after?.(); }} />);
+}
+
+function BankButton() {
+  const { bank } = useWrongbook();
+  const flow = useFlow();
+  return <button className="bank-button" onClick={() => flow.push(bankScreen())}>
+    {bank ? bank.target + " · " + bank.subject + "　切换" : "选择题库与科目"}
+  </button>;
+}
+
+function Answer({ q }: { q: StoredQuestion }) {
+  return <div className="answer show">
+    <span className="a-label">{q.answer ? q.source || "历史答案" : pendingAnswer} {q.verification}</span>
+    <p>{q.answer || "无法确定 · 未接入解题服务，可在详情重试识别订正答案"}</p>
+    {q.source === "AI 生成答案" && <small>AI 生成，请对照原图核对，不保证全对</small>}
+    {q.points && <p>{q.points}</p>}
+    {q.image.size > 0 && <p>题干 · {q.prompt}</p>}
+    {q.note && <p>笔记 · {q.note}</p>}
+  </div>;
+}
+
 function StoredImage({ image, alt, className }: { image: Blob; alt: string; className: string }) {
   const [source, setSource] = useState("");
 
@@ -147,7 +199,7 @@ function StoredImage({ image, alt, className }: { image: Blob; alt: string; clas
     return () => URL.revokeObjectURL(url);
   }, [image]);
 
-  return source ? <img className={className} src={source} alt={alt} draggable={false} /> : null;
+  return source ? <img loading="lazy" decoding="async" className={className} src={source} alt={alt} draggable={false} /> : null;
 }
 
 function ReviewSession({ queueIds }: { queueIds: string[] }) {
@@ -183,11 +235,10 @@ function ReviewSession({ queueIds }: { queueIds: string[] }) {
         </div>
         <article className="review-card">
           <StoredImage image={question.image} alt="原题图片" className="review-image" />
-          <h2>{question.prompt}</h2>
+          {!question.image.size && <h2>{question.prompt}</h2>}
           {showAnswer ? (
             <div className="answer-text">
-              <p>正确答案：{question.answer || "未填写"}</p>
-              {question.note ? <small>笔记：{question.note}</small> : null}
+              <Answer q={question} />
             </div>
           ) : null}
         </article>
@@ -296,6 +347,31 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   const sessionBusy = pendingQuestionIds.has(question.id);
   const [prompt, setPrompt] = useState(question.prompt);
   const [answer, setAnswer] = useState(question.answer);
+  const [verification, setVerification] = useState(question.verification);
+  const [ocr, setOcr] = useState(question.ocr);
+  const [source, setSource] = useState(question.source);
+  const retry = async () => {
+    setBusy(true);
+    setError("");
+    setStatus("正在核对原图…");
+    try {
+      const { recognizeQuestion } = await import("./ocr");
+      const text = await recognizeQuestion(new File([question.image], "original", { type: question.image.type }),
+        progress => setStatus(progress.status + " " + Math.round(progress.progress * 100) + "%"));
+      const result = checkCorrection({ ...question, answer, ocr: text });
+      if (!answer && result.answer) {
+        setAnswer(result.answer);
+        setSource(result.source);
+      }
+      setOcr(text);
+      setStatus(result.answer ? "已核对原图，请确认后保存修改" : "答案待生成 · 未找到明确订正，未接入解题服务");
+    } catch {
+      setError("识别失败，原图已保留，请重试");
+      setStatus("");
+    } finally {
+      setBusy(false);
+    }
+  };
   const [target, setTarget] = useState(question.target);
   const [subject, setSubject] = useState(question.subject);
   const [questionType, setQuestionType] = useState(question.questionType);
@@ -342,6 +418,9 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       ...(storedQuestion ?? question),
       prompt: prompt.trim(),
       answer: answer.trim(),
+      ocr, verification,
+      source: !answer.trim() ? pendingAnswer : source,
+      answerAt: answer.trim() !== question.answer || verification !== question.verification ? new Date().toISOString() : question.answerAt,
       target: normalizeClassification(target),
       subject: normalizeClassification(subject),
       questionType,
@@ -352,6 +431,8 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       await editQuestion(updated);
       setTarget(updated.target);
       setSubject(updated.subject);
+      if (questionsForGroup([question], "uncategorized").length && !questionsForGroup([updated], "uncategorized").length &&
+          liveFlow.current.key === detailKey.current) liveFlow.pop();
       setStatus("已保存");
     } catch {
       setError("保存失败，请重试");
@@ -384,6 +465,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
             setPrompt(event.target.value);
           }} rows={5} />
         </label>
+        {question.image.size > 0 && <p>公式 / 手写可能出错，请对照原图修正</p>}
         <ClassificationField field="target" label="学习目标" presets={targetChoices} value={target} disabled={controlsDisabled} onChange={(value) => { clearFeedback(); setTarget(value); }} />
         <ClassificationField field="subject" label="科目" presets={subjectChoices} value={subject} disabled={controlsDisabled} onChange={(value) => { clearFeedback(); setSubject(value); }} />
         <section className="form-section" aria-labelledby="detail-question-type-label">
@@ -398,12 +480,19 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
           </div>
         </section>
         <label className="text-field">
-          <span>正确答案</span>
+          <span>正确答案 · {answer ? source || "历史答案" : pendingAnswer}</span>
           <KeyboardTextarea aria-label="正确答案" value={answer} disabled={controlsDisabled} onChange={(event) => {
             clearFeedback();
+            setSource("用户修改");
+            setVerification(undefined);
             setAnswer(event.target.value);
           }} rows={2} />
         </label>
+        <div className="choice-row">
+          {answer ? ["已确认", "存疑"].map(v => <button key={v} className="choice-chip" disabled={controlsDisabled}
+            aria-pressed={verification === v} onClick={() => setVerification(v)}>{v}</button>)
+            : question.image.size > 0 && <button className="choice-chip" disabled={controlsDisabled} onClick={retry}>重试识别订正答案</button>}
+        </div>
         <label className="text-field">
           <span>个人笔记</span>
           <KeyboardTextarea value={note} disabled={controlsDisabled} onChange={(event) => {
@@ -436,7 +525,7 @@ function questionScreen(question: StoredQuestion): FlowScreen {
 }
 
 function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onSaved }: { flow: FlowControls; image: File | null; recognizedText: string; manual: boolean; emptyResult: boolean; onSaved?: () => void }) {
-  const { saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
+  const { bank, saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
   const currentFlow = useFlow();
   const editorKey = useRef(flow.current.key).current;
   const stillEditing = useRef(false);
@@ -444,14 +533,33 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
   const savingRef = useRef(false);
   const [prompt, setPrompt] = useState(recognizedText);
   const [questionType, setQuestionType] = useState(() => classifyQuestion(recognizedText).questionType);
-  const [answer, setAnswer] = useState("");
+  const [ocr, setOcr] = useState(recognizedText);
+  const [recognition, setRecognition] = useState("");
+  const reread = async () => {
+    if (!image || recognition) return;
+    setPrompt("");
+    setOcr("");
+    setError("");
+    setRecognition("准备识别…");
+    try {
+      const { recognizeQuestion } = await import("./ocr");
+      const text = await recognizeQuestion(image, next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"));
+      setPrompt(text);
+      setOcr(text);
+      if (!text) setError("未识别到文字，可直接保存原图");
+    } catch {
+      setError("识别失败，可重试或直接保存原图");
+    } finally {
+      setRecognition("");
+    }
+  };
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
-    if (savingRef.current || !stillEditing.current) return;
-    if (!prompt.trim()) {
+    if (!bank || savingRef.current || !stillEditing.current || recognition) return;
+    if (!image && !prompt.trim()) {
       setError("请填写题目文字");
       return;
     }
@@ -460,10 +568,9 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
     setError("");
     const question: StoredQuestion = {
       id: crypto.randomUUID(),
-      prompt: prompt.trim(),
-      answer: answer.trim(),
-      target: UNCATEGORIZED,
-      subject: UNCATEGORIZED,
+      prompt: prompt.trim() || "原图题（待校对）",
+      ocr, answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
+      ...bank,
       questionType,
       note: note.trim(),
       createdAt: new Date().toISOString(),
@@ -487,13 +594,18 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
       <main className="confirm-content">
         <div className={`recognition-status${manual ? " recognition-status-manual" : ""}`} role="status">
           {manual ? <FileTextIcon aria-hidden="true" /> : <CheckIcon aria-hidden="true" />}
-          <span>{emptyResult ? "未识别到清晰文字，请手动录入" : manual ? "等待手动录入" : "识别完成"}</span>
+          <span>{emptyResult ? "未识别到清晰文字，可直接保存原图" : manual ? "等待手动录入" : "识别完成"}</span>
         </div>
         <label className="text-field question-preview">
           <span>{image ? "识别结果" : "题目文字"}</span>
-          <KeyboardTextarea aria-label="识别结果" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="输入或修正识别出的题目文字" rows={5} />
+          <KeyboardTextarea aria-label="识别结果" disabled={!!recognition} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="输入或修正识别出的题目文字" rows={5} />
         </label>
-        <p>保存后先放进「待分类」，可在错题详情中修改分类。</p>
+        {image && <>
+          <StoredImage image={image} alt="原题图片" className="review-image" />
+          <p>公式 / 手写可能出错，请对照原图修正</p>
+          <button className="secondary-button" disabled={saving || !!recognition} onClick={reread}>{recognition || "清空并重识整图"}</button>
+        </>}
+        <p>保存后本地查找明确订正。未接入解题服务，其余答案待生成。</p>
         <section className="form-section" aria-labelledby="question-type-label">
           <h3 id="question-type-label">题型</h3>
           <div className="choice-row">
@@ -502,10 +614,6 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
             ))}
           </div>
         </section>
-        <label className="text-field">
-          <span>正确答案</span>
-          <KeyboardTextarea aria-label="正确答案" value={answer} onChange={(event) => setAnswer(event.target.value)} rows={2} />
-        </label>
         <label className="text-field">
           <span>个人笔记</span>
           <KeyboardTextarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="记录错误原因或解题提醒" rows={3} />
@@ -517,7 +625,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
           </div>
         ) : null}
         {error ? <p className="form-error" role="alert">{error}</p> : null}
-        <button className="primary-button" type="button" aria-label="保存错题" disabled={saving || loadState !== "ready"} onClick={save}>{saving ? "保存中…" : "保存错题"}</button>
+        <button className="primary-button" type="button" aria-label="保存错题" disabled={!bank || !!recognition || saving || loadState !== "ready"} onClick={save}>{saving ? "保存中…" : "保存错题"}</button>
       </main>
     </MobileScroll>
   );
@@ -530,7 +638,7 @@ function confirmScreen(image: File | null, recognizedText: string, manual: boole
     header: (flow) => (
       <div className="app-header app-header-light">
         <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
-        <h1>确认错题</h1>
+        <BankButton />
         <span className="header-spacer" aria-hidden="true" />
       </div>
     ),
@@ -763,7 +871,7 @@ function scanScreen(initialImages: File[] = []): FlowScreen {
           task.abort();
           flow.pop();
         }}><ChevronLeftIcon /></button>
-        <h1>拍照录入</h1>
+        <BankButton />
         <span className="header-spacer" aria-hidden="true" />
       </div>
     ),
@@ -879,7 +987,7 @@ function DataManagement() {
       <main className="detail-content">
         <div className="detail-summary">
           <span>{loadState === "ready" ? `当前共 ${questions.length} 道错题` : "题库数据尚未就绪"}</span>
-          <p>完整备份包含原题照片和个人笔记，文件未加密，请妥善保管。</p>
+          <p>清除浏览器数据会丢失本机题库，请及时导出备份。完整备份包含原题照片和个人笔记，文件未加密，请妥善保管。</p>
         </div>
         <input ref={fileInput} className="scan-input" data-testid="backup-input" type="file" accept=".json,application/json" onChange={importBackup} />
         <div className="management-actions">
@@ -888,6 +996,7 @@ function DataManagement() {
           <button className="secondary-button" type="button" disabled={controlsDisabled} onClick={() => fileInput.current?.click()}>导入备份</button>
           <button className="danger-button" type="button" disabled={controlsDisabled} onClick={clearAll}>清空全部题库</button>
         </div>
+        {busy && <p role="status">正在处理本机数据…</p>}
         {status || backupFile ? <p className="recognition-status" role="status">{status || "完整备份已生成，可点击“分享或下载”"}</p> : null}
         {loadError || error ? <p className="form-error" role="alert">{loadError || error}</p> : null}
       </main>
@@ -1038,9 +1147,9 @@ function TodaySession({ ids: initialIds, finish }: { ids: string[]; finish: () =
     <div className="rev-progress"><span className="track"><i style={{ width: `${percent(index, ids.length)}%` }} /></span><span className="num">{index + 1} / {ids.length}</span></div>
     <div className="flash">
       <div className="q-meta"><QuestionTag question={q} /><span className="q-time num">已错 {wrongCount(q, now)} 次</span></div>
-      <p className="q-text">{q.prompt}</p>
+      {!q.image.size && <p className="q-text">{q.prompt}</p>}
       {q.image.size > 0 && <StoredImage image={q.image} alt="原题图片" className="review-image" />}
-      {answer ? <div className="answer show"><span className="a-label">参考答案</span><p>{q.answer || "未填写参考答案"}</p></div>
+      {answer ? <Answer q={q} />
         : <div className="btn-answer"><button type="button" onClick={() => setAnswer(true)}>显示答案</button></div>}
     </div>
     {answer && <div className="grade-row show"><button type="button" className="grade again" disabled={busy} onClick={() => void grade(false)}>还没掌握</button>
@@ -1096,7 +1205,7 @@ function readProfile(): { name: string; goal: number } {
 }
 
 function HomeView({ flow }: { flow: FlowControls }) {
-  const { questions, loadError, loadState, retryQuestionLoad, toast } = useWrongbook();
+  const { bank, questions, loadError, loadState, retryQuestionLoad, toast } = useWrongbook();
   const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("home");
   const [query, setQuery] = useState("");
   const [motto, setMotto] = useState(randomMotto);
@@ -1124,14 +1233,18 @@ function HomeView({ flow }: { flow: FlowControls }) {
     if (next === "home" && tab !== "home") setMotto(randomMotto());
     setTab(next);
   };
-  const openSheet = () => { keyboard.hide(); setSheet(true); };
+  const openSheet = () => {
+    keyboard.hide();
+    if (bank) setSheet(true);
+    else flow.push(bankScreen(() => setSheet(true)));
+  };
   const selectImages = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
     if (files.length) flow.push(scanScreen(files));
   };
   const openCategory = (group: LibraryGroup) => flow.push(overlayScreen("category-detail", group.title,
-    group.id === "uncategorized" ? "拍照录入后还没归类的题目" : "按目标与科目整理",
+    group.id === "uncategorized" ? "历史题目 · 保存分类后自动返回" : "按目标与科目整理",
     (controls) => <CategoryDetail flow={controls} group={group} />));
   const start = () => {
     if (loadState !== "ready" || !metrics.due.length) return;
@@ -1165,10 +1278,10 @@ function HomeView({ flow }: { flow: FlowControls }) {
         <div className="home-head"><div><h1>{greeting(now.getHours())}，{name}</h1><p className="motto">{motto}</p></div><div className="avatar" aria-hidden="true">{avatar}</div></div>
         <TodayCard metrics={metrics} now={now} review={false} start={start} />
         <button type="button" className="capture" onClick={openSheet}>
-          <span className="cam"><StudyIcon name="camera" /></span><span><span className="capture-title">拍照录入</span><span className="capture-description">拍照后框选要识别的题目，确认后先存入待分类</span></span><span className="go"><ChevronRightIcon /></span>
+          <span className="cam"><StudyIcon name="camera" /></span><span><span className="capture-title">拍照录入</span><span className="capture-description">{bank ? bank.target + " · " + bank.subject : "先选择题库与科目，保留完整原图"}</span></span><span className="go"><ChevronRightIcon /></span>
         </button>
         <div className="quick-row"><button type="button" className="quick" onClick={openSheet}><ImageIcon />相册导入</button>
-          <button type="button" className="quick" onClick={() => flow.push(confirmScreen(null, "", true))}><Pencil1Icon />手动录入</button></div>
+          <button type="button" className="quick" onClick={() => bank ? flow.push(confirmScreen(null, "", true)) : openSheet()}><Pencil1Icon />手动录入</button></div>
         <label className="search"><MagnifyingGlassIcon /><KeyboardInput aria-label="搜索题库" placeholder="搜索题库或题目关键词" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
         <div className="sec-head"><h2>我的题库</h2><span className="more num">共 {questions.length} 道</span></div>
         <div className="cat-list">{shown.map((group) => {
@@ -1233,7 +1346,8 @@ function HomeView({ flow }: { flow: FlowControls }) {
       <Dialog.Overlay className="scrim show" />
       <Dialog.Content className="sheet show">
         <div className="grab" /><Dialog.Title asChild><h3>录入错题</h3></Dialog.Title>
-        <Dialog.Description className="s-sub">识别后可改分类，先存进来不会丢</Dialog.Description>
+        <Dialog.Description className="s-sub">本机识别 · 不上传题图</Dialog.Description>
+        <Dialog.Close asChild><button className="bank-button" onClick={() => flow.push(bankScreen(() => setSheet(true)))}>{bank?.target} · {bank?.subject}　切换</button></Dialog.Close>
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => cameraInput.current?.click()}><span className="ic blue"><StudyIcon name="camera" /></span><span>拍照录入<small>框选题目，离线识别</small></span></button></Dialog.Close>
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => albumInput.current?.click()}><span className="ic teal"><ImageIcon /></span><span>从相册选择<small>支持一次多选批量导入</small></span></button></Dialog.Close>
         <Dialog.Close asChild><button type="button" className="sheet-opt" onClick={() => flow.push(confirmScreen(null, "", true))}><span className="ic amber"><Pencil1Icon /></span><span>手动输入<small>打字或粘贴题目文字</small></span></button></Dialog.Close>
@@ -1246,7 +1360,16 @@ function HomeView({ flow }: { flow: FlowControls }) {
 
 const homeScreen: FlowScreen = { id: "home", render: (flow) => <HomeView flow={flow} /> };
 
+if (import.meta.env.PROD && !Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/offline.js").catch(() => console.warn("离线缓存未就绪"));
+}
+
 export default function Prototype() {
+  const [bank, setBank] = useState(readBank);
+  const chooseBank = useCallback((next: Bank) => {
+    setBank(next);
+    try { localStorage.setItem("ticang.bank", JSON.stringify(next)); } catch { /* session only */ }
+  }, []);
   const [questions, setQuestions] = useState<StoredQuestion[]>([]);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
@@ -1302,7 +1425,18 @@ export default function Prototype() {
     try {
       await addQuestion(question);
       setQuestions((current) => [question, ...current]);
-      showToast("已录入 1 道，先放进「待分类」");
+      showToast("已录入 · " + question.target + " · 核对订正中");
+      const checked = checkCorrection(question);
+      if (checked.answer) {
+        try {
+          await updateQuestion(checked);
+          setQuestions(current => current.map(item => item.id === checked.id ? checked : item));
+        } catch {
+          showToast("原图已保存，订正未保存，请在详情重试");
+          return;
+        }
+      }
+      showToast("已录入 · " + question.target + " · " + checked.source);
     } finally {
       finishQuestionMutation(question.id);
     }
@@ -1355,8 +1489,8 @@ export default function Prototype() {
     }
   }, [beginDataMutation, finishDataMutation, loadState]);
   const session = useMemo(
-    () => ({ questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions }),
-    [questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
+    () => ({ bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions }),
+    [bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
   );
 
   return <WrongbookContext.Provider value={session}><MotionConfig reducedMotion="user"><FlowStack initial={homeScreen} /></MotionConfig></WrongbookContext.Provider>;

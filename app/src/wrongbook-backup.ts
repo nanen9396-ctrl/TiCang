@@ -80,7 +80,15 @@ function parseQuestion(value: unknown): StoredQuestion {
       return { at: review.at, mastered: review.mastered };
     });
   }
+  const metadata: Record<string, string> = {};
+  for (const key of ["ocr", "source", "answerAt", "verification", "points", "reason", "sample"]) {
+    const field = value[key];
+    if (field === undefined) continue;
+    if (typeof field !== "string" || (key === "answerAt" && !isIsoTimestamp(field))) fail("题目附加信息无效");
+    metadata[key] = field;
+  }
   return {
+    ...metadata,
     id: id as string,
     prompt: prompt as string,
     answer: answer as string,
