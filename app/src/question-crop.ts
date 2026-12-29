@@ -53,6 +53,23 @@ export async function cropQuestionImage(photo: HTMLImageElement, crop: Crop | nu
 
 export type OcrAdjustments = { contrast: boolean; rotation: number; enlarge: boolean };
 
+export function ocrGeometry(region: { width: number; height: number }, { rotation, enlarge }: OcrAdjustments) {
+  const radians = rotation * Math.PI / 180;
+  const sin = Math.abs(Math.sin(radians)), cos = Math.abs(Math.cos(radians));
+  const boundsWidth = region.width * cos + region.height * sin;
+  const boundsHeight = region.height * cos + region.width * sin;
+  const zoom = enlarge ? Math.max(1, Math.min(2, 2300 / Math.max(region.width, region.height))) : 1;
+  // Leave rounding headroom below WebKit's 16,777,216-pixel canvas limit.
+  const scale = Math.min(zoom, Math.sqrt(16_000_000 / (boundsWidth * boundsHeight)));
+  return {
+    radians,
+    width: region.width * scale,
+    height: region.height * scale,
+    canvasWidth: Math.ceil(boundsWidth * scale),
+    canvasHeight: Math.ceil(boundsHeight * scale),
+  };
+}
+
 export async function adjustedOcrImage(
   photo: HTMLImageElement, crop: Crop | null, original: File, settings: OcrAdjustments,
 ): Promise<File> {
@@ -61,14 +78,10 @@ export async function adjustedOcrImage(
   if (!photo.naturalWidth || !photo.naturalHeight) throw new Error("图片还未加载完成");
   const region = crop ? cropPixels(crop, photo.naturalWidth, photo.naturalHeight)
     : { x: 0, y: 0, width: photo.naturalWidth, height: photo.naturalHeight };
-  const scale = enlarge ? Math.max(1, Math.min(2, 2300 / Math.max(region.width, region.height))) : 1;
-  const width = region.width * scale;
-  const height = region.height * scale;
-  const radians = rotation * Math.PI / 180;
-  const sin = Math.abs(Math.sin(radians)), cos = Math.abs(Math.cos(radians));
+  const { width, height, radians, canvasWidth, canvasHeight } = ocrGeometry(region, settings);
   const output = document.createElement("canvas");
-  output.width = Math.ceil(width * cos + height * sin);
-  output.height = Math.ceil(height * cos + width * sin);
+  output.width = canvasWidth;
+  output.height = canvasHeight;
   const context = output.getContext("2d", { willReadFrequently: contrast });
   if (!context) throw new Error("无法调整题图");
   context.fillStyle = "white";
