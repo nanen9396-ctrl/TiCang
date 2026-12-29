@@ -489,7 +489,14 @@ type FormulaNotes = { workingAnswer: string; latexNote: string };
 function FormulaFields({ values, change, disabled }: {
   values: FormulaNotes; change: (values: FormulaNotes) => void; disabled?: boolean;
 }) {
-  return <details className="formula-fields">
+  const keyboard = useKeyboard();
+  return <details className="formula-fields" onBlur={event => {
+    if (!(event.relatedTarget instanceof HTMLTextAreaElement || event.relatedTarget instanceof HTMLInputElement)) {
+      keyboard.hide();
+    }
+  }} onToggle={event => {
+    if (!event.currentTarget.open) keyboard.hide();
+  }}>
     <summary>手写题试答与 LaTeX 备注（选填）</summary>
     <label className="text-field">
       <span>我的试答</span>
