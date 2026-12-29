@@ -189,7 +189,7 @@ function Answer({ q }: { q: StoredQuestion }) {
   </div>;
 }
 
-function StoredImage({ image, alt, className }: { image: Blob; alt: string; className: string }) {
+function StoredImage({ image, alt, className, fallback }: { fallback?: string; image: Blob; alt: string; className: string }) {
   const [source, setSource] = useState("");
 
   useEffect(() => {
@@ -202,7 +202,8 @@ function StoredImage({ image, alt, className }: { image: Blob; alt: string; clas
     return () => URL.revokeObjectURL(url);
   }, [image]);
 
-  return source ? <img loading="lazy" decoding="async" className={className} src={source} alt={alt} draggable={false} /> : null;
+  if (source === "failed") return fallback ? <div><small>原图无法显示，请核对题干</small><p>{fallback}</p></div> : <span>图片无法显示</span>;
+  return source ? <img key={source} onError={() => setSource("failed")} loading="lazy" decoding="async" className={className} src={source} alt={alt} draggable={false} /> : null;
 }
 
 function ReviewSession({ queueIds }: { queueIds: string[] }) {
@@ -237,7 +238,7 @@ function ReviewSession({ queueIds }: { queueIds: string[] }) {
           <span>{question.subject} · {question.questionType}</span>
         </div>
         <article className="review-card">
-          <StoredImage image={question.image} alt="原题图片" className="review-image" />
+          <StoredImage fallback={question.prompt} image={question.image} alt="原题图片" className="review-image" />
           {!question.image.size && <h2>{question.prompt}</h2>}
           {showAnswer ? (
             <div className="answer-text">
@@ -1287,7 +1288,7 @@ function TodaySession({ ids: initialIds, finish, practiceMode }: { ids: string[]
     <div className="flash">
       <div className="q-meta">{q.sample}<QuestionTag question={q} /><span className="q-time num">已错 {wrongCount(q, now)} 次</span></div>
       {!q.image.size && <p className="q-text">{q.prompt}</p>}
-      {q.image.size > 0 && <StoredImage image={q.image} alt="原题图片" className="review-image" />}
+      {q.image.size > 0 && <StoredImage fallback={q.prompt} image={q.image} alt="原题图片" className="review-image" />}
       {answer ? <Answer q={q} />
         : <div className="btn-answer"><button type="button" onClick={() => setAnswer(true)}>显示答案</button></div>}
     </div>
