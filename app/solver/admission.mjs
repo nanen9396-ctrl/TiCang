@@ -69,6 +69,8 @@ export async function issueTicket(db, visitor, challenge, request, settings, rea
   const age = Date.now() - Date.parse(result?.challenge_ts);
   if (result?.success !== true || result.hostname !== new URL(settings.SOLVE_ORIGIN).hostname ||
       result.action !== action || !Number.isFinite(age) || age < -10_000 || age > 300_000) return false;
+  // Invalid challenges may only consume their own network's allowance.
+  if (!(await settings.SOLVE_RATE_LIMIT.limit({ key: "issue:global" })).success) return null;
   const ticket = hex(crypto.getRandomValues(new Uint8Array(32)));
   const [id, challengeId] = await Promise.all([digest(ticket), digest(challenge)]);
   const inserted = await db.prepare(`INSERT OR IGNORE INTO solve_tickets (digest, challenge_digest, visitor, expires)

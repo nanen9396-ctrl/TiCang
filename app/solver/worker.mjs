@@ -64,9 +64,6 @@ export default {
       if (!(await env.SOLVE_RATE_LIMIT.limit({ key: group + ":" + visitor })).success) {
         return json({ error: "rate_limit" }, 429);
       }
-      if (issue && !(await env.SOLVE_RATE_LIMIT.limit({ key: "issue:global" })).success) {
-        return json({ error: "rate_limit" }, 429);
-      }
     } catch { return json({ error: "unavailable" }, 503); }
 
     let body, prompt, image;

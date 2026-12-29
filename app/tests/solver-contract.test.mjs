@@ -256,3 +256,17 @@ test("incomplete D1 migration or outage prevents spending even with an issued ti
   assert.equal((await send(credential)).status, 503);
   assert.equal(calls.length, 0);
 });
+
+test("failed challenges cannot spend another network's issuance allowance", async t => {
+  const { issue, mock, env } = harness(t);
+  let verified = 0;
+  env.SOLVE_RATE_LIMIT.limit = async ({ key }) => ({
+    success: key !== "issue:global" || ++verified <= 1,
+  });
+  mock.verify = () => Response.json({ success: false });
+  assert.equal((await issue()).status, 403);
+  assert.equal(verified, 0);
+  mock.verify = () => Response.json(verification());
+  assert.equal((await issue({ address: "192.0.2.234" })).status, 200);
+  assert.equal((await issue()).status, 429);
+});
