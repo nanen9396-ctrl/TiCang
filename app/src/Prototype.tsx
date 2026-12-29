@@ -62,6 +62,7 @@ import {
 import { dueFirst, filters, reasons, relatedTo, searchHit, tags } from "./search";
 import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, isDue, masteryOf, questionStatus, reviewQuestion, studyMetrics, wrongCount } from "./study-metrics";
 import { checkCorrection, pendingAnswer } from "./answers";
+import quotes from "./quotes.json";
 import "./ticang-redesign.css";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -1120,13 +1121,28 @@ function dataManagementScreen(): FlowScreen {
   };
 }
 
-const mottos = [
-  "错过的题，是下一次得分的伏笔。", "今天多弄懂一道，考场上就少慌一分。", "不怕慢，就怕站——先把今天这几道清掉。",
-  "复习不是重复，是把模糊一点点变清楚。", "你整理的不只是错题，是自己的节奏。", "每一道重做的题，都在悄悄替你提分。",
-  "先啃最容易错的，进步最明显。", "把不会的变会，比刷一百道会的更值。", "别跟别人比进度，跟昨天的自己比。",
-  "做完再休息，心里不欠账。", "题目会忘，方法不会——记思路，不死记答案。", "小步快跑，今天的几道就是今天的胜利。",
-];
-const randomMotto = () => mottos[Math.floor(Math.random() * mottos.length)];
+function Quote({ day }: { day: number }) {
+  const [index, setIndex] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ticang.quote") ?? "null");
+      if (saved?.day === day && quotes[saved.index]) return saved.index as number;
+    } catch { /* use calendar rotation */ }
+    return day % quotes.length;
+  });
+  const quote = quotes[index];
+  const next = () => {
+    const value = (index + 1) % quotes.length;
+    setIndex(value);
+    try { localStorage.setItem("ticang.quote", JSON.stringify({ day, index: value })); } catch { /* session only */ }
+  };
+  return <div className="daily">
+    <p className="motto">{quote.text}</p>
+    {quote.translation && <p>{quote.translation}</p>}
+    <div><a href={quote.url} target="_blank" rel="noreferrer">{quote.author} · {quote.region} · {quote.work} {quote.year}</a>
+      <button onClick={next}>换一句</button></div>
+  </div>;
+}
+
 const greeting = (hour: number) => hour < 6 || hour >= 23 ? "夜深了" : hour < 11 ? "早上好" : hour < 13 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
 const tabs = [
   { id: "home", label: "题库", icon: "book" }, { id: "review", label: "复习", icon: "review" },
@@ -1319,7 +1335,7 @@ function HomeView({ flow }: { flow: FlowControls }) {
   const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("home");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [motto, setMotto] = useState(randomMotto);
+  const [expanded, setExpanded] = useState(() => localStorage.getItem("ticang.recent") === "open");
   const [profile, setProfile] = useState(readProfile);
   const [sheet, setSheet] = useState(false);
   const [, setClock] = useState(() => new Date());
@@ -1331,6 +1347,7 @@ function HomeView({ flow }: { flow: FlowControls }) {
     const timer = window.setInterval(() => setClock(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+  const day = calendarDay(now) / 86400000;
   const metrics = studyMetrics(questions, now);
   const groups = libraryGroupsWithCounts(questions);
   const subjects = groups.filter(({ id }) => id !== "uncategorized" && id !== "all");
@@ -1341,7 +1358,7 @@ function HomeView({ flow }: { flow: FlowControls }) {
   const studyDays = oldest ? Math.max(1, (calendarDay(now) - calendarDay(new Date(oldest.createdAt))) / 86_400_000 + 1) : 0;
   const selectTab = (next: typeof tab) => {
     keyboard.hide();
-    if (next === "home" && tab !== "home") setMotto(randomMotto());
+
     setTab(next);
   };
   const openSheet = () => {
@@ -1394,14 +1411,15 @@ function HomeView({ flow }: { flow: FlowControls }) {
       {loadError && <p role="alert">{loadError} <button type="button" onClick={retryQuestionLoad}>重试</button></p>}
       {loadState === "loading" && <p role="status">正在加载本地题库…</p>}
       {tab === "home" && <>
-        <div className="home-head"><div><h1>{greeting(now.getHours())}，{name}</h1><p className="motto">{motto}</p></div><div className="avatar" aria-hidden="true">{avatar}</div></div>
+        <div className="home-head"><div><h1>{greeting(now.getHours())}，{name}</h1></div><div className="avatar" aria-hidden="true">{avatar}</div></div>
+        <Quote key={day} day={day} />
         <TodayCard metrics={metrics} now={now} review={false} start={start} />
         <button type="button" className="capture" onClick={openSheet}>
           <span className="cam"><StudyIcon name="camera" /></span><span><span className="capture-title">拍照录入</span><span className="capture-description">{bank ? bank.target + " · " + bank.subject : "先选择题库与科目，保留完整原图"}</span></span><span className="go"><ChevronRightIcon /></span>
         </button>
         <div className="quick-row"><button type="button" className="quick" onClick={openSheet}><ImageIcon />相册导入</button>
           <button type="button" className="quick" onClick={() => bank ? flow.push(confirmScreen(null, "", true)) : openSheet()}><Pencil1Icon />手动录入</button></div>
-        <label className="search"><MagnifyingGlassIcon /><KeyboardInput aria-label="搜索题库" placeholder="搜索题库或题目关键词" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+        <label className="search"><MagnifyingGlassIcon /><KeyboardInput onFocus={event => event.currentTarget.scrollIntoView({ block: "center" })} aria-label="搜索题库" placeholder="搜索题库或题目关键词" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
         <button className="search-toggle" onClick={() => { setSearchOpen(!(query || searchOpen)); if (query) setQuery(""); }}>
           {query || searchOpen ? "收起搜索并清空" : "筛选错题 · 组队复习"}
         </button>
@@ -1418,8 +1436,13 @@ function HomeView({ flow }: { flow: FlowControls }) {
           </button>;
         })}</div>
         {!shown.length && <p className="empty-note">没有找到匹配的题库</p>}
-        <div className="sec-head"><h2>最近录入</h2><span className="more">按时间排序</span></div>
-        {questionCards(questions.slice(0, 3), "还没有录入错题")}
+        <button className="recent" aria-expanded={expanded} onClick={() => {
+          setExpanded(!expanded);
+          localStorage.setItem("ticang.recent", expanded ? "closed" : "open");
+        }}>最近录入 · {Math.min(3, questions.length)} <ChevronRightIcon /></button>
+        <div className="recent-list" inert={!expanded}>
+          <div>{questionCards(questions.slice(0, 3), "还没有录入错题")}</div>
+        </div>
       </>}
       {tab === "review" && <>
         <div className="page-head"><h1>复习</h1><p>按到期时间复习，少量多次效果更好。</p></div>
@@ -1447,6 +1470,7 @@ function HomeView({ flow }: { flow: FlowControls }) {
       </>}
       {tab === "me" && <>
         <div className="page-head"><h1>我的</h1></div>
+        <Quote key={day} day={day} />
         <div className="profile-card"><div className="avatar">{avatar}</div><div><b>{name}</b><span>{studyDays ? `已坚持整理错题 ${studyDays} 天` : "本地个人题库"}</span></div></div>
         <div className="menu">
           <button className="menu-row" type="button" onClick={() => flow.push(dataManagementScreen())}><ArchiveIcon /><span>数据管理</span><small className="val">导入、导出与清空</small><ChevronRightIcon className="chev" /></button>

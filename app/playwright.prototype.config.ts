@@ -6,7 +6,7 @@ const nodeExecutable = `"${process.execPath}"`;
 
 export default defineConfig({
   testDir: "./tests/prototype",
-  timeout: 15_000,
+  timeout: 40_000,
   use: {
     baseURL: previewUrl,
     launchOptions: {

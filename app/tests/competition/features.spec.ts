@@ -34,7 +34,9 @@ test("P0 7 offline search and practice", async ({page}, info) => {
   await expect(page.locator("mark")).toHaveCount(3);
   await page.getByLabel("筛选科目").selectOption("高等数学");
   await expect(page.locator("mark")).toHaveCount(2);
-  await page.screenshot({path:info.outputPath("search.png")});
+  await page.getByLabel("搜索题库").blur();
+  await page.locator("mark").first().scrollIntoViewIfNeeded();
+  await page.screenshot({animations:"disabled",path:info.outputPath("search.png")});
   await button(page,"同类题").first().tap();
   await expect(page.getByText(/同科目/).first()).toBeVisible();
   await page.getByText(/连同原题/).tap();
@@ -49,6 +51,7 @@ test("P0 7 offline search and practice", async ({page}, info) => {
   await page.reload();
   await page.getByLabel("搜索题库").fill("计算失误");
   await expect(page.locator("mark")).toHaveCount(1);
+  await page.getByLabel("搜索题库").blur();
   await button(page,"今天到期").tap();
   await expect(page.getByText("没有匹配的题目")).toBeVisible();
   await button(page,"放宽筛选").tap();
@@ -70,7 +73,8 @@ test("P0 8 plan groups, persistence, demotion", async ({page},info) => {
   await page.reload();
   await open();
   await expect(page.getByLabel("我的复习计划")).toHaveValue("明天重做一次");
-  await page.screenshot({path:info.outputPath("plan.png")});
+  await expect(page.getByTestId("flow-current")).toHaveCSS("transform", "none");
+  await page.screenshot({animations:"disabled",path:info.outputPath("plan.png")});
   await button(page,"打回没掌握").tap();
   await expect(page.locator("section h3")).toHaveText(["明天到期 · 2 道","未来7天内到期（含明天） · 3 道","已掌握 · 0 道"]);
   await button(page,"清空便签").tap();
@@ -92,8 +96,9 @@ test("P0 9 fresh mobile demo under 90s", async ({page},info) => {
   await button(page,"示例 · 印刷订正题").tap();
   await button(page,"开始识别").tap();
   await expect(page.getByLabel("识别结果")).toHaveValue(/Solve/i,{timeout:30000});
-  await page.screenshot({path:info.outputPath("ocr.png")});
+  await page.screenshot({animations:"disabled",path:info.outputPath("ocr.png")});
   await button(page,"保存错题").tap();
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
   await button(page,"开始复习").tap();
   await expect(page.locator(".flash img")).toBeVisible();
   await button(page,"显示答案").tap();
@@ -102,7 +107,59 @@ test("P0 9 fresh mobile demo under 90s", async ({page},info) => {
   await page.getByText(/复习计划 · 模拟/).tap();
   await button(page,"模拟明天再次到期").tap();
   await expect(page.getByText("模拟明天 · 新到期 1 道")).toBeVisible();
-  await page.screenshot({path:info.outputPath("tomorrow.png")});
+  await page.screenshot({animations:"disabled",path:info.outputPath("tomorrow.png")});
   console.log("elapsed ms", Date.now()-start);
   expect(Date.now()-start).toBeLessThan(90000);
+});
+
+test("P0 10–12 daily quote sync, persistent fold and themes", async ({page},info) => {
+  await page.goto("/");
+  const motto = page.locator(".motto");
+  const first = await motto.innerText();
+  await expect(page.locator(".recent")).toHaveAttribute("aria-expanded","false");
+  await page.locator(".recent svg").tap();
+  await expect(page.getByText("还没有录入错题")).toBeInViewport();
+  await button(page,"我的").tap();
+  await expect(motto).toHaveText(first);
+  await button(page,"换一句").tap();
+  const next = await motto.innerText();
+  expect(next).not.toBe(first);
+  await page.reload();
+  await expect(motto).toHaveText(next);
+  await expect(page.locator(".recent")).toHaveAttribute("aria-expanded","true");
+  await page.locator(".recent").tap();
+  await page.reload();
+  await expect(page.locator(".recent")).toHaveAttribute("aria-expanded","false");
+  for (const colorScheme of ["light","dark"] as const) {
+    await page.emulateMedia({colorScheme, reducedMotion:"reduce"});
+    await expect(page.locator(".recent-list")).toHaveCSS("transition-duration","0s");
+    await page.screenshot({animations:"disabled",path:info.outputPath(colorScheme+".png")});
+  }
+});
+
+test("P0 1 formula fallback keeps pixels after reread and manual correction", async ({page},info) => {
+  await page.goto("/");
+  await page.locator(".fab").tap();
+  await button(page,"高等数学").tap();
+  await page.locator(".choice-chip").filter({hasText:"大学课程"}).tap();
+  await button(page,"使用这个题库").tap();
+  await button(page,"示例 · 公式题").tap();
+  await button(page,"开始识别").tap();
+  const field = page.getByLabel("识别结果");
+  await expect(field).toBeVisible({timeout:30000});
+  console.log("formula OCR", await field.inputValue());
+  await expect(page.getByText("公式 / 手写可能出错，请对照原图修正")).toBeVisible();
+  await button(page,"清空并重识整图").tap();
+  await expect(field).toBeEnabled({timeout:30000});
+  await field.fill("手改定积分题");
+  await field.blur();
+  await button(page,"保存错题").tap();
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
+  await button(page,"开始复习").tap();
+  await expect(page.locator(".flash img")).toHaveJSProperty("naturalWidth",1100);
+  await expect(page.locator(".flash")).not.toContainText("手改定积分题");
+  await button(page,"显示答案").tap();
+  await expect(page.locator(".flash")).toContainText("手改定积分题");
+  await expect(page.locator(".flash")).toContainText("答案待生成");
+  await page.screenshot({animations:"disabled",path:info.outputPath("formula.png")});
 });

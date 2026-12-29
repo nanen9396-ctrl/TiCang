@@ -34,6 +34,7 @@ async function scan(page: Page, line: string) {
   console.log(line, await page.getByLabel("识别结果").inputValue());
   await button(page, "保存错题").tap();
   await expect(page.locator(".toast")).toContainText("已录入");
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
 }
 
 async function records(page: Page) {
@@ -77,10 +78,10 @@ test("P0 2–6 direct capture, corrections, review, historical cleanup and exact
   await button(page,"开始复习").tap();
   await expect(current(page).getByAltText("原题图片")).toBeVisible();
   await expect(current(page)).not.toContainText("Solve");
-  await page.screenshot({path: info.outputPath("front.png")});
+  await page.screenshot({animations:"disabled",path: info.outputPath("front.png")});
   await button(page,"显示答案").tap();
   await expect(current(page)).toContainText("原图已改正答案");
-  await page.screenshot({path: info.outputPath("back.png")});
+  await page.screenshot({animations:"disabled",path: info.outputPath("back.png")});
   await button(page,"还没掌握").tap();
   await expect(current(page)).toContainText("2 / 4");
   await button(page,"退出复习").tap();
@@ -118,5 +119,5 @@ test("P0 2–6 direct capture, corrections, review, historical cleanup and exact
     buffer:readFileSync(await file.path())});
   await expect(current(page)).toContainText("新增 7 道");
   expect(await records(page)).toEqual(saved);
-  await page.screenshot({path:info.outputPath("restore.png")});
+  await page.screenshot({animations:"disabled",path:info.outputPath("restore.png")});
 });

@@ -2,6 +2,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
+// These tests resume a previously selected bank. First-run selection is covered in competition/core.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ticang.bank", JSON.stringify({ target: "大学课程", subject: "高等数学" }));
+  });
+});
+
 test.beforeEach(async ({ context }) => {
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
@@ -10,26 +17,26 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
-test("new manual question appears in pending and grading survives reload", async ({ page }) => {
+test("new manual question enters the chosen bank and grading survives reload", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("button", { name: "拍照录入", exact: true })).toBeVisible();
   await page.locator(".fab").click({ timeout: 3000 });
   await page.getByRole("button", { name: /手动输入/ }).click();
   await page.getByLabel("识别结果").fill("本地复习验收题");
-  await page.getByLabel("正确答案").fill("本地参考答案");
   await page.getByRole("button", { name: "保存错题" }).click();
-  await expect(page.locator(".toast")).toContainText("已录入 1 道");
-  await expect(page.getByRole("heading", { name: "确认错题" })).toHaveCount(0);
-  await expect(page.getByText("1 待处理")).toBeVisible();
+  await expect(page.locator(".toast")).toContainText("已录入 · 大学课程");
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
+  await expect(page.getByText("0 待处理")).toBeVisible();
   await expect(page.locator(".sec-head").first()).toContainText("共 1 道");
   await expect(page.locator(".q-card").first()).toContainText("本地复习验收题");
+  await page.locator(".recent").click();
   await page.locator(".q-card").first().click();
-  await expect(page.locator(".ov-head h2")).toHaveText("待分类");
+  await expect(page.locator(".ov-head h2")).toHaveText("大学课程");
   await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "开始复习" }).click();
-  await expect(page.getByText("本地参考答案")).toHaveCount(0);
+  await expect(page.locator(".flash").getByText("答案待生成")).toHaveCount(0);
   await page.getByRole("button", { name: "显示答案" }).click();
-  await expect(page.getByText("本地参考答案")).toBeVisible();
+  await expect(page.locator(".flash").getByText("答案待生成")).toBeVisible();
   await page.getByRole("button", { name: "已掌握", exact: true }).click();
   await expect(page.getByText("今日复习完成", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "回到首页" }).click();
@@ -97,7 +104,7 @@ test("a session crossing midnight offers the newly due questions", async ({ page
   await expect(page.getByLabel("今日复习进度")).toContainText("25%");
 });
 
-test("opening home uses the local hour and draws fresh mottos", async ({ page }) => {
+test("opening home uses the local hour and keeps the daily motto", async ({ page }) => {
   const messages = new Set<string>();
   const greetings = [[3, "夜深了"], [8, "早上好"], [12, "中午好"], [16, "下午好"], [21, "晚上好"]] as const;
   for (const [hour, text] of greetings) {
@@ -106,7 +113,7 @@ test("opening home uses the local hour and draws fresh mottos", async ({ page })
     await expect(page.locator(".home-head h1")).toHaveText(`${text}，题仓用户`);
     messages.add(await page.locator(".motto").innerText());
   }
-  expect(messages.size).toBeGreaterThan(1);
+  expect(messages.size).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem("ticang.profile"))).toBeNull();
 });
 
@@ -186,6 +193,7 @@ test("custom category mastery and recent cards use the same classification", asy
   await page.getByRole("button", { name: "数据", exact: true }).click();
   await expect(page.locator(".subject-row").filter({ hasText: "教师资格证" })).toContainText("100%");
   await page.getByRole("button", { name: "题库", exact: true }).click();
+  await page.locator(".recent").click();
   await page.locator(".q-card").first().click();
   await expect(page.locator(".ov-head h2")).toHaveText("教师资格证");
 });
@@ -240,7 +248,7 @@ test("search and navigation clear the simulated iPhone and Pixel system areas", 
 
 test("visual states, themes, category search, entry sheet and partial review", async ({ page, baseURL }) => {
   test.setTimeout(60_000);
-  const evidence = path.resolve("../docs/design/screenshots");
+  const evidence = path.resolve("test-results/visual");
   mkdirSync(evidence, { recursive: true });
   await page.setViewportSize({ width: 393, height: 852 });
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

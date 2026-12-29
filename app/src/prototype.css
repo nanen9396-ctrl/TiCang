@@ -934,3 +934,16 @@ html:not([data-native-shell]) .ticang .view { padding-top: 32px; }
 @media (prefers-reduced-motion:reduce) {
   .flow-stack *, .flow-stack *::before { animation: none !important; transition: none !important; }
 }
+
+.daily { margin: 8px 2px 14px; overflow-wrap: anywhere; }
+.daily p { margin: 4px 0; color: var(--ink-2); line-height: 1.55; font-size: 13px; }
+.daily .motto { color: var(--ink); font: 600 16px/1.6 "Kaiti SC", "KaiTi", serif; }
+.daily div, .ticang .recent { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.daily a { color: var(--ink-2); font-size: 12px; text-decoration: none; min-height: 44px; display: flex; align-items: center; }
+.ticang .daily button { flex: none; font-size: 13px; color: var(--accent); }
+.ticang .recent { font-size: 17px; font-weight: 750; width: 100%; margin-top: 14px; }
+.recent svg { transition: transform .2s; }
+.recent[aria-expanded=true] svg { transform: rotate(90deg); }
+.recent-list { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s; }
+.recent-list > div { overflow: hidden; }
+.recent[aria-expanded=true] + .recent-list { grid-template-rows: 1fr; }

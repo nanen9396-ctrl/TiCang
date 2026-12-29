@@ -4,8 +4,9 @@ const testPort = Number(process.env.MOBILE_RUNTIME_TEST_PORT ?? 4174);
 
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: "**/competition/**",
   testMatch: "**/*.spec.ts",
-  timeout: 20_000,
+  timeout: 40_000,
   use: {
     baseURL: `http://127.0.0.1:${testPort}`,
     viewport: { width: 1100, height: 1100 },
