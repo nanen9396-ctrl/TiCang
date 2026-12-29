@@ -80,6 +80,18 @@ function parseQuestion(value: unknown): StoredQuestion {
       return { at: review.at, mastered: review.mastered };
     });
   }
+  const crop = value.crop;
+  let selection: StoredQuestion["crop"];
+  if (crop !== undefined) {
+    if (!isRecord(crop)) fail("题目选区无效");
+    const { left, top, right, bottom } = crop;
+    if (typeof left !== "number" || typeof top !== "number" ||
+        typeof right !== "number" || typeof bottom !== "number" ||
+        !(0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1)) {
+      fail("题目选区无效");
+    }
+    selection = { left, top, right, bottom };
+  }
   const metadata: Record<string, string> = {};
   for (const key of ["ocr", "source", "answerAt", "verification", "points", "reason", "sample"]) {
     const field = value[key];
@@ -89,6 +101,7 @@ function parseQuestion(value: unknown): StoredQuestion {
   }
   return {
     ...metadata,
+    ...(selection && { crop: selection }),
     id: id as string,
     prompt: prompt as string,
     answer: answer as string,

@@ -26,6 +26,7 @@ export type StoredQuestion = {
   id: string;
   prompt: string;
   answer: string;
+  crop?: import("./question-crop").Crop;
   ocr?: string;
   source?: string;
   answerAt?: string;

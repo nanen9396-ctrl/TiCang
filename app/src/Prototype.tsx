@@ -457,7 +457,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     setStatus("正在核对原图…");
     try {
       const { recognizeQuestion } = await import("./ocr");
-      const text = await recognizeQuestion(new File([question.image], "original", { type: question.image.type }),
+      const text = await recognizeQuestion(await selectedFile(question.image, question.crop),
         progress => setStatus(progress.status + " " + Math.round(progress.progress * 100) + "%"));
       const result = checkCorrection({ ...question, answer, ocr: text });
       if (!answer && result.answer) {
@@ -625,7 +625,20 @@ function questionScreen(question: StoredQuestion): FlowScreen {
   };
 }
 
-function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onSaved }: { flow: FlowControls; image: File | null; recognizedText: string; manual: boolean; emptyResult: boolean; onSaved?: () => void }) {
+async function selectedFile(image: Blob, crop?: Crop) {
+  const file = new File([image], "original", { type: image.type });
+  if (!crop) return file;
+  const photo = new Image();
+  photo.src = URL.createObjectURL(image);
+  try {
+    await photo.decode();
+    return await cropQuestionImage(photo, crop, file);
+  } finally {
+    URL.revokeObjectURL(photo.src);
+  }
+}
+
+function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved }: { flow: FlowControls; crop?: Crop; image: File | null; recognizedText: string; manual: boolean; emptyResult: boolean; onSaved?: () => void }) {
   const { bank, saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
   const currentFlow = useFlow();
   const editorKey = useRef(flow.current.key).current;
@@ -644,7 +657,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
     setRecognition("准备识别…");
     try {
       const { recognizeQuestion } = await import("./ocr");
-      const text = await recognizeQuestion(image, next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"));
+      const text = await recognizeQuestion(await selectedFile(image, crop), next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"));
       setPrompt(text);
       setOcr(text);
       if (!text) setError("未识别到文字，可直接保存原图");
@@ -671,7 +684,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
       id: crypto.randomUUID(),
       prompt: prompt.trim() || "原图题（待校对）",
       sample: image?.name.startsWith("示例-") ? "示例" : undefined,
-      ocr, answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
+      crop, ocr, answer: "", source: pendingAnswer, answerAt: new Date().toISOString(),
       ...bank,
       questionType,
       note: note.trim(),
@@ -705,7 +718,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
         {image && <>
           <StoredImage image={image} alt="原题图片" className="review-image" />
           <p>公式 / 手写可能出错，请对照原图修正</p>
-          <button className="secondary-button" disabled={saving || !!recognition} onClick={reread}>{recognition || "清空并重识整图"}</button>
+          <button className="secondary-button" disabled={saving || !!recognition} onClick={reread}>{recognition || (crop ? "清空并重识原选区" : "清空并重识整图")}</button>
         </>}
         <p>保存后本地查找明确订正。未接入解题服务，其余答案待生成。</p>
         <section className="form-section" aria-labelledby="question-type-label">
@@ -733,7 +746,7 @@ function ConfirmQuestion({ flow, image, recognizedText, manual, emptyResult, onS
   );
 }
 
-function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false, onSaved?: () => void): FlowScreen {
+function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false, onSaved?: () => void, crop?: Crop): FlowScreen {
   return {
     id: "confirm",
     headerHeight: 54,
@@ -744,7 +757,7 @@ function confirmScreen(image: File | null, recognizedText: string, manual: boole
         <span className="header-spacer" aria-hidden="true" />
       </div>
     ),
-    render: (flow) => <ConfirmQuestion flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
+    render: (flow) => <ConfirmQuestion crop={crop} flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
   };
 }
 
@@ -878,7 +891,7 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
       setProgress(null);
       flow.pop();
       if (images.length === 1) flow.pop();
-    }));
+    }, crop ?? undefined));
   };
 
   const startRecognition = async () => {
