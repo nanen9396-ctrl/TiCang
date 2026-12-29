@@ -15,7 +15,9 @@ writeFileSync(root + info, JSON.stringify({
 files.push(info);
 const hash = createHash("sha256");
 for (const file of files) hash.update(file).update(readFileSync(root + file));
-const urls = files.map(file => "/" + file.replaceAll("\\", "/"));
+// Workers Static Assets redirects /index.html to /. Cache the canonical
+// navigation response directly so Chromium accepts it on offline reload.
+const urls = files.map(file => file === "index.html" ? "/" : "/" + file.replaceAll("\\", "/"));
 const worker = readFileSync("scripts/offline.js", "utf8");
 writeFileSync(root + "offline.js", `const version = "ticang-${hash.update(worker).digest("hex")}";
 const resources = ${JSON.stringify(urls)};

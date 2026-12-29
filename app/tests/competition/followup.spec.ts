@@ -13,6 +13,10 @@ test("cached shell reports a failed first install, retries and opens offline usi
   let blockModel = true;
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    if (path === "/index.html") {
+      res.writeHead(307, { Location: "/" }).end();
+      return;
+    }
     if (blockModel && path.endsWith("/chi_sim.traineddata")) {
       res.writeHead(503).end();
       return;

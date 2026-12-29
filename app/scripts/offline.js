@@ -19,7 +19,7 @@ self.addEventListener("activate", event => {
 self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== location.origin) return;
-  const path = url.pathname === "/" ? "/index.html" : url.pathname;
+  const path = url.pathname === "/index.html" ? "/" : url.pathname;
   if (!resources.includes(path)) return;
   event.respondWith(caches.open(version).then(async cache =>
     (await cache.match(path)) ?? fetch(event.request)
