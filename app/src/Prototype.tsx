@@ -795,9 +795,9 @@ async function selectedFile(image: Blob, crop?: Crop) {
   }
 }
 
-function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved, details }: {
+function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved, details, recognitionImage }: {
   flow: FlowControls; crop?: Crop; image: File | null; recognizedText: string; manual: boolean;
-  emptyResult: boolean; onSaved?: () => void; details?: OcrDetails;
+  emptyResult: boolean; onSaved?: () => void; details?: OcrDetails; recognitionImage?: File;
 }) {
   const { bank, saveQuestion, loadState, loadError, retryQuestionLoad } = useWrongbook();
   const currentFlow = useFlow();
@@ -820,7 +820,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
     setRecognition("准备识别…");
     try {
       const { recognizeQuestion } = await import("./ocr");
-      const text = await recognizeQuestion(await selectedFile(image, crop),
+      const text = await recognizeQuestion(recognitionImage ?? await selectedFile(image, crop),
         next => setRecognition(next.status + " " + Math.round(next.progress * 100) + "%"), undefined, undefined, setQuality);
       setPrompt(text);
       setOcr(text);
@@ -929,7 +929,7 @@ function OcrHints({ quality }: { quality: OcrDetails }) {
 }
 
 function confirmScreen(image: File | null, recognizedText: string, manual: boolean, emptyResult = false,
-  onSaved?: () => void, crop?: Crop, details?: OcrDetails): FlowScreen {
+  onSaved?: () => void, crop?: Crop, details?: OcrDetails, recognitionImage?: File): FlowScreen {
   return {
     id: "confirm",
     headerHeight: 54,
@@ -940,7 +940,7 @@ function confirmScreen(image: File | null, recognizedText: string, manual: boole
         <span className="header-spacer" aria-hidden="true" />
       </div>
     ),
-    render: (flow) => <ConfirmQuestion crop={crop} details={details} flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
+    render: (flow) => <ConfirmQuestion recognitionImage={recognitionImage} crop={crop} details={details} flow={flow} image={image} recognizedText={recognizedText} manual={manual} emptyResult={emptyResult} onSaved={onSaved} />,
   };
 }
 
@@ -1072,13 +1072,13 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
     setProgress(null);
   };
 
-  const openEditor = (file: File, text: string, manual: boolean, emptyResult = false, details?: OcrDetails) => {
+  const openEditor = (file: File, text: string, manual: boolean, emptyResult = false, details?: OcrDetails, recognitionImage?: File) => {
     flow.push(confirmScreen(file, text, manual, emptyResult, () => {
       setImages(images.slice(1));
       setProgress(null);
       flow.pop();
       if (images.length === 1) flow.pop();
-    }, crop ?? undefined, details));
+    }, crop ?? undefined, details, recognitionImage));
   };
 
   useEffect(() => setAdjustedPreview(null), [image, crop, adjustments]);
@@ -1114,7 +1114,7 @@ function ScanView({ flow, task, initialImages }: { flow: FlowControls; task: Sca
       const result: { details?: OcrDetails } = {};
       const text = await session.recognize(selectedImage, controller.signal, details => { result.details = details; });
       if (requestId !== recognitionId.current) return;
-      openEditor(image, text, !text, !text, result.details);
+      openEditor(image, text, !text, !text, result.details, selectedImage);
     } catch (reason) {
       if (requestId !== recognitionId.current || (reason instanceof DOMException && reason.name === "AbortError")) return;
       setError("识别失败，请重试或手动录入");
