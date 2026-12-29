@@ -1,0 +1,153 @@
+import { expect, test, type Page } from "@playwright/test";
+import { cleanJpeg, jpegPrefix } from "../../src/solve-image";
+import { completion } from "../../solver/deepseek.mjs";
+
+const prompt = "合成题 ABC 直角三角形，求斜边 c，a²+b²=c²";
+const solved = { status: "solved", answer: "模拟结果", points: "仅测试契约" };
+
+async function open(page: Page, ocr = "本机 OCR") {
+  await page.goto("/");
+  await page.evaluate(async ({ prompt, ocr }) => {
+    const store = await import("/src/wrongbook-store.ts");
+    const canvas = document.createElement("canvas");
+    canvas.width = 2400;
+    canvas.height = 1200;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 2400, 1200);
+    ctx.fillStyle = "black";
+    ctx.font = "76px sans-serif";
+    ctx.fillText("outside-selection", 5, 100);
+    ctx.fillText("a² + b² = c²", 550, 420);
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(1300, 320);
+    ctx.lineTo(1300, 850);
+    ctx.lineTo(1830, 850);
+    ctx.closePath();
+    ctx.stroke();
+    const image = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await store.addQuestion({
+      id: "test", prompt, answer: "", ocr, target: "高中课程", subject: "数学", questionType: "解答题",
+      note: "private-note", latexNote: "private-formula", workingAnswer: "private-answer",
+      crop: { left: .2, top: .2, right: .8, bottom: .8 }, createdAt: new Date().toISOString(), image,
+    });
+    localStorage.setItem("ticang.recent", "open");
+  }, { prompt, ocr });
+  await page.reload();
+  await page.locator(".recent-list .q-card").tap();
+  await page.getByTestId("flow-current").locator(".q-card").tap();
+  await expect(page.getByLabel("题目文字")).toHaveValue(prompt);
+}
+
+async function saved(page: Page) {
+  return page.evaluate(async () => {
+    const store = await import("/src/wrongbook-store.ts");
+    const [question] = await store.listQuestions();
+    return { answer: question.answer, source: question.source, verification: question.verification,
+      bytes: question.image.size, note: question.note, points: question.points };
+  });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    return url.origin === "http://127.0.0.1:4189" && url.pathname !== "/api/solve"
+      ? route.continue() : route.abort();
+  });
+});
+
+test("no consent, offline and text-only uncertainty preserve local image and notes", async ({page, context}) => {
+  const calls = [];
+  await page.route("**/api/solve", route => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: { status: "uncertain" } });
+  });
+  await open(page);
+  const initial = await saved(page);
+  const send = page.getByText("同意仅发送题干");
+  page.once("dialog", d => d.dismiss());
+  await send.tap();
+  expect(calls).toEqual([]);
+  page.on("dialog", d => d.accept());
+  await context.setOffline(true);
+  await send.tap();
+  await expect(page.getByText(/当前离线/)).toBeVisible();
+  expect(calls).toEqual([]);
+  await context.setOffline(false);
+  await send.tap();
+  await expect(page.getByText(/无法确定/)).toBeVisible();
+  expect(calls).toEqual([{ prompt }]);
+  expect(await saved(page)).toEqual(initial);
+});
+
+test("formula and geometry selection is exactly the approved sanitized JPEG", async ({page}, info) => {
+  let body;
+  await page.route("**/api/solve", route => {
+    body = route.request().postDataJSON();
+    return route.fulfill({ json: solved });
+  });
+  await open(page);
+  const initial = await saved(page);
+  await page.getByLabel("附上本题裁剪选区").check();
+  const preview = page.getByAltText("本次发送的选区");
+  await expect(preview).toHaveJSProperty("naturalWidth", 1280);
+  await expect(preview).toHaveJSProperty("naturalHeight", 640);
+  const image = await preview.getAttribute("src");
+  expect(cleanJpeg(image!)).toBe(image);
+  const exif = btoa(atob(image!.slice(jpegPrefix.length)).replace(/^../s, prefix =>
+    prefix + "\xff\xe1\x00\x08Exif\x00\x00"));
+  expect(cleanJpeg(jpegPrefix + exif)).toBe(image);
+  await preview.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("selection.png") });
+  expect(body).toBeUndefined();
+  page.once("dialog", d => d.accept());
+  await page.getByText("同意发送题干和预览选区").tap();
+  await expect(page.getByLabel("正确答案")).toHaveValue(solved.answer);
+  expect(body).toEqual({ prompt, image });
+  expect(completion(prompt, image).messages[1].content[1]).toEqual({ type: "image_url", image_url: { url: image } });
+  expect(await saved(page)).toMatchObject({ bytes: initial.bytes, verification: "待核对", source: "AI 生成答案" });
+  await page.getByLabel("正确答案").fill("用户改错");
+  await page.getByRole("button", { name: "保存修改" }).tap();
+  await expect.poll(() => saved(page)).toMatchObject({ source: "用户修改", answer: "用户改错" });
+});
+
+test("a correction or later user answer wins at the IndexedDB write boundary", async ({page}) => {
+  await open(page, "订正答案：5");
+  await expect(page.getByText("同意仅发送题干")).toHaveCount(0);
+  const results = await page.evaluate(async generated => {
+    const store = await import("/src/wrongbook-store.ts");
+    const [q] = await store.listQuestions();
+    const write = () => store.writeGeneratedAnswer(q, generated, new AbortController().signal);
+    const correction = await write();
+    await store.updateQuestion({ ...q, answer: "用户改错", source: "用户修改" });
+    const edit = await write();
+    return [!!correction, !!edit];
+  }, solved);
+  expect(results).toEqual([false, false]);
+  expect((await saved(page)).answer).toBe("用户改错");
+});
+
+test("cancel pending text request and retry after denied access", async ({page}) => {
+  await open(page);
+  const initial = await saved(page);
+  page.on("dialog", d => d.accept());
+  const gate = Promise.withResolvers<void>();
+  let count = 0;
+  await page.route("**/api/solve", async route => {
+    count++;
+    if (count === 1) {
+      await gate.promise;
+      await route.fulfill({ json: solved });
+    } else await route.fulfill({ status: 403 });
+  });
+  const send = page.getByText("同意仅发送题干");
+  await send.tap();
+  await expect.poll(() => count).toBe(1);
+  await page.getByText("取消解题").tap();
+  await expect(page.getByText(/已取消/)).toBeVisible();
+  gate.resolve();
+  await send.tap();
+  await expect(page.getByText(/请登录获授权/)).toBeVisible();
+  expect(await saved(page)).toEqual(initial);
+});

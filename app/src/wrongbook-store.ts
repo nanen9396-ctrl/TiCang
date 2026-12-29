@@ -97,7 +97,8 @@ export async function writeGeneratedAnswer(question: StoredQuestion, generated: 
     let updated: StoredQuestion | undefined;
     const read = requestResult(store.get(question.id)).then((current: StoredQuestion | undefined) => {
       if (signal.aborted || !current || current.answer || current.prompt !== question.prompt || current.ocr !== question.ocr ||
-          checkCorrection(current).answer) return;
+          current.createdAt !== question.createdAt || current.updatedAt !== question.updatedAt ||
+          current.answerAt !== question.answerAt || checkCorrection(current).answer) return;
       updated = {
         ...current,
         answer: generated.answer,

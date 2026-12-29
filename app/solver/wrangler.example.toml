@@ -1,13 +1,24 @@
 name = "ticang-private-solver"
 main = "worker.mjs"
 compatibility_date = "2026-01-01"
+compatibility_flags = ["enable_request_signal"]
 workers_dev = false
 preview_urls = false
 
+[assets]
+directory = "../dist/client"
+run_worker_first = ["/api/solve"]
+
 [vars]
 SOLVE_ENABLED = "false"
-SOLVE_ORIGIN = "https://ticang.example.com"
-SOLVE_UPSTREAM = "https://solver.example.com/solve"
+SOLVE_ORIGIN = "https://private.example.com"
+ACCESS_TEAM = ""
+ACCESS_AUD = ""
+
+[[d1_databases]]
+binding = "BUDGET"
+database_name = "ticang-budget"
+database_id = "REPLACE_WITH_DATABASE_ID"
 
 [[ratelimits]]
 name = "SOLVE_RATE_LIMIT"
