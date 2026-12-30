@@ -60,8 +60,9 @@ final class SolveTransport {
 
     // Prevent HTTP follow-ups (including 503 Retry-After: 0) from replaying POST.
     private static RequestBody oneShot(JSONObject payload) {
-        byte[] bytes = payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        require(bytes.length <= 2_000_000);
+        // Android JSONObject escapes slashes, which inflates base64 near the Worker limit.
+        byte[] bytes = payload.toString().replace("\\/", "/").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        require(bytes.length <= 720_000);
         return new RequestBody() {
             @Override public MediaType contentType() { return MediaType.get("application/json"); }
             @Override public long contentLength() { return bytes.length; }
