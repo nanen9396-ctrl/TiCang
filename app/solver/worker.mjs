@@ -40,7 +40,7 @@ export default {
     if (env.BUDGET) await prune(env.BUDGET);
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const check = url.pathname === route + "/android-check";
     const trial = env.SOLVE_MODE === "trial";
@@ -53,14 +53,14 @@ export default {
       if (env.ANDROID_ENABLED !== "true") return json({ enabled: false }, 403);
       if (check) return request.method === "GET" ? challengePage(env.TURNSTILE_SITE_KEY, trial) : json({}, 405);
       if (request.method === "OPTIONS") return androidCors(new Response(null, { status: 204 }));
-      return androidCors(await handle(request, env, url, true, trial));
+      return androidCors(await handle(request, env, ctx, url, true, trial));
     }
     if (env.WEB_ENABLED !== "true") return json({ enabled: false }, 503);
-    return handle(request, env, url, false);
+    return handle(request, env, ctx, url, false);
   },
 };
 
-async function handle(request, env, url, android, trial = false) {
+async function handle(request, env, ctx, url, android, trial = false) {
   if (url.pathname === status) {
     if (request.method !== "GET") return json({ error: "method" }, 405);
     try {
@@ -157,9 +157,11 @@ async function handle(request, env, url, android, trial = false) {
     if (env.SOLVE_USAGE_REVIEW === "true" && response.status === 200 && result?.status === "solved") {
       // A receipt is evidence for manual reconciliation only. Accounting
       // failures leave the full debit and must not cause another model call.
-      await recordUsage(env.BUDGET, reservation, data, signal).catch(() => {});
+      const receipt = recordUsage(env.BUDGET, reservation, data, signal).catch(() => {});
+      if (ctx) ctx.waitUntil(receipt);
+      else await receipt;
     }
-    signal.throwIfAborted();
+    request.signal.throwIfAborted();
     return result ? json(result) : json({ error: "upstream" }, 502);
   } catch {
     if (request.signal.aborted) return json({ error: "cancelled" }, 499);

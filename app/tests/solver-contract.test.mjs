@@ -15,7 +15,7 @@ const verification = () => ({
   success: true, hostname: "ticang.example", action: "ticang_solve", challenge_ts: new Date().toISOString(),
 });
 
-function harness(t) {
+function harness(t, ctx) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   for (const file of ["budget.sql", "public-budget.sql"]) {
@@ -59,7 +59,7 @@ function harness(t) {
       },
     });
     if (edge) Object.defineProperty(req, "cf", { value: { colo: "SJC", asn: 1234 } });
-    return worker.fetch(req, env);
+    return worker.fetch(req, env, ctx);
   }
   let counter = 0;
   const issue = (options, body = { challenge: "challenge-" + ++counter }) => request("/ticket", body, options);
@@ -618,4 +618,32 @@ test("unconfirmed, failed and previous UTC day reservations cannot fund new call
   assert.deepEqual(totals(db), [1049600,2099200,315802,631604]);
   assert.equal((await issue()).status, 429);
   assert.equal(calls.length, 2);
+});
+
+test("slow receipt storage cannot turn an on-time answer into a timeout", async t => {
+  const pending = [];
+  const { db, env, solve, mock } = harness(t, { waitUntil: task => pending.push(task) });
+  enableReview(db, env);
+  mock.reply = () => Response.json(metered());
+  const deadline = new AbortController();
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", ms => ms === 20000 ? deadline.signal : originalTimeout(ms));
+  const prepare = env.BUDGET.prepare;
+  const write = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  env.BUDGET.prepare = sql => {
+    if (!sql.startsWith("UPDATE solve_receipts")) return prepare(sql);
+    return { bind: () => ({ run: () => {
+      started.resolve();
+      return write.promise;
+    } }) };
+  };
+  const response = solve();
+  await started.promise;
+  deadline.abort();
+  assert.equal(pending.length, 1);
+  assert.equal((await response).status, 200);
+  write.reject(new Error("unavailable"));
+  await Promise.all(pending);
+  assert.deepEqual(totals(db), [1049600,1049600,315802,315802]);
 });
