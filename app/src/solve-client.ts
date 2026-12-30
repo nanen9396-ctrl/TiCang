@@ -4,6 +4,8 @@ import { humanToken } from "./turnstile";
 
 export type SolveSite = { origin: string; siteKey: string; trial?: { activated: boolean } };
 const androidCheck = registerPlugin<{
+  exchange(input: Exchange & { id: string }): Promise<{ status: number; type: string; body: string }>;
+  abortExchange(input: { id: string }): Promise<void>;
   configuration(): Promise<{ origin: string }>;
   verify(input: { binding: string }): Promise<{ challenge: string }>;
   cancel(input: { binding: string }): Promise<void>;
@@ -40,13 +42,73 @@ export type Solution = { status: "solved"; answer: string; points: string } | { 
 
 const route = "/api/solve";
 
+type Exchange = {
+  op: "status" | "activate" | "ticket" | "solve";
+  payload?: Record<string, string | undefined>;
+  trial?: string;
+  ticket?: string;
+  verifier?: string;
+};
+
+const networkHint = "请在系统设置 → 应用 → 题仓 → 流量使用中检查 WLAN 和移动数据权限";
+const failures: Record<string, string> = {
+  DNS: "域名解析失败（DNS）",
+  TLS: "安全连接失败（TLS），请检查系统时间和证书",
+  CONNECT: "联网失败",
+  TIMEOUT: "云解题连接超时",
+  REDIRECT: "云解题响应错误（拒绝重定向）",
+  RESPONSE: "云解题响应格式错误",
+  INVALID: "云解题请求未获授权，请重新检查连接",
+};
+
+class NativeFailure extends Error {
+  constructor(readonly category: string) {
+    super(failures[category] ?? "原生联网服务不可用");
+  }
+}
+
+async function exchange(origin: string, signal: AbortSignal, request: Exchange): Promise<Response> {
+  checkCancelled(signal);
+  if (!origin) {
+    const { op, ticket, payload } = request;
+    const path = op === "solve" ? route : route + "/" + op;
+    return fetch(path, {
+      method: payload ? "POST" : "GET", signal, cache: "no-store",
+      redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
+      headers: {
+        ...(payload && { "Content-Type": "application/json" }),
+        ...(ticket && { Authorization: "Bearer " + ticket }),
+      },
+      body: JSON.stringify(payload),
+    });
+  }
+  const id = randomSecret();
+  let rejectAbort: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    rejectAbort = () => reject(new DOMException("Cancelled", "AbortError"));
+  });
+  const abort = () => {
+    rejectAbort();
+    void androidCheck.abortExchange({ id }).catch(() => {});
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const result = await Promise.race([androidCheck.exchange({ id, ...request }), cancelled]);
+    checkCancelled(signal);
+    return new Response(result.body, { status: result.status, headers: { "Content-Type": result.type } });
+  } catch (error) {
+    checkCancelled(signal);
+    throw new NativeFailure(error instanceof Error ? error.message : "CONNECT");
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export type SolveConnection = SolveSite | string;
 
 async function readStatus(origin: string, signal: AbortSignal): Promise<SolveConnection> {
   const headers = origin ? trialHeaders(origin) : {};
-  const response = await fetch(origin + route + "/status", {
-    signal, headers, cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
-  });
+  const response = await exchange(origin, signal, { op: "status", trial: headers["X-Ticang-Trial"] });
   const invalid = "云解题响应格式错误";
   if (![200, 503].includes(response.status)) return "云解题响应错误（HTTP " + response.status + "）";
   if (!response.headers.get("Content-Type")?.includes("application/json")) return invalid;
@@ -80,6 +142,13 @@ export async function getSolveSite(cancel: AbortSignal, onRetry: () => void): Pr
       return await readStatus(origin, deadline.signal);
     } catch (error) {
       checkCancelled(cancel);
+      if (origin && (error instanceof NativeFailure || deadline.signal.aborted)) {
+        const failure = error instanceof NativeFailure ? error : new NativeFailure("TIMEOUT");
+        if (!["DNS", "CONNECT", "TIMEOUT"].includes(failure.category)) return failure.message;
+        if (attempt === 1) return failure.message + "。" + networkHint;
+        onRetry();
+        continue;
+      }
       if (error instanceof SyntaxError) return "云解题响应格式错误";
       if (!deadline.signal.aborted && !(error instanceof TypeError)) return "无法读取云解题状态";
       if (!navigator.onLine) return "当前离线，无法连接云解题";
@@ -95,7 +164,6 @@ export async function getSolveSite(cancel: AbortSignal, onRetry: () => void): Pr
 export async function activateSolveTrial(site: SolveSite, code: string, signal: AbortSignal): Promise<SolveSite> {
   const invitation = code.trim().toLowerCase();
   if (!site.origin || !site.trial || !secret.test(invitation)) throw new Error("请输入完整的 64 位试用激活码");
-  if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
   const storageKey = localTrialKey(site.origin);
   const seedKey = storageKey + ":seed";
   let seed = localStorage.getItem(seedKey);
@@ -110,11 +178,8 @@ export async function activateSolveTrial(site: SolveSite, code: string, signal: 
   const client = hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(invitation))));
   const deadline = solveDeadline(signal, 12_000);
   try {
-    const response = await fetch(site.origin + route + "/activate", {
-      method: "POST", signal: deadline.signal,
-      cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: invitation, client }),
+    const response = await exchange(site.origin, deadline.signal, {
+      op: "activate", payload: { code: invitation, client },
     });
     if (response.status === 403) throw new Error("试用码无效、已过期、已撤销或已在其他设备使用");
     assertResponse(response);
@@ -157,7 +222,7 @@ export async function solveQuestion(
 ): Promise<Solution> {
   const text = prompt.trim();
   if (!text || text.length > 4000) throw new Error("请提供 1–4000 字的可核对题干");
-  if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
+  if (!site.origin && !navigator.onLine) throw new Error("当前离线，请联网后重试");
   const trial = site.trial ? trialHeaders(site.origin) : {};
   if (site.trial && (!site.trial.activated || !trial["X-Ticang-Trial"])) {
     throw new SolveTrialInactive("请先激活云解题试用");
@@ -168,22 +233,14 @@ export async function solveQuestion(
   const deadline = solveDeadline(cancel, 28_000);
   try {
     const { signal } = deadline;
-    const issued = await fetch(site.origin + route + "/ticket", {
-      method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal, cache: "no-store",
-      headers: { "Content-Type": "application/json", ...trial },
-      body: JSON.stringify({ challenge, binding }),
+    const issued = await exchange(site.origin, signal, {
+      op: "ticket", trial: trial["X-Ticang-Trial"], payload: { challenge, binding },
     });
     await assertSolveResponse(issued, Boolean(site.trial));
     const { ticket } = await issued.json();
     if (typeof ticket !== "string" || !/^[a-f0-9]{64}$/.test(ticket)) throw new Error("匿名凭证无效，请重试");
-    const response = await fetch(site.origin + route, {
-      method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal, cache: "no-store",
-      headers: {
-        "Content-Type": "application/json", Authorization: "Bearer " + ticket,
-        ...trial,
-        ...(verifier && { "X-Ticang-Verifier": verifier }),
-      },
-      body: JSON.stringify({ prompt: text, image }),
+    const response = await exchange(site.origin, signal, {
+      op: "solve", trial: trial["X-Ticang-Trial"], ticket, verifier, payload: { prompt: text, image },
     });
     await assertSolveResponse(response, Boolean(site.trial));
     const result = await response.json().catch(() => {

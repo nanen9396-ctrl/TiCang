@@ -620,7 +620,7 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
     setBusy(true);
     setStatus("答案待生成 · 正在人机校验…");
     try {
-      if (!navigator.onLine) throw new Error("当前离线，请联网后重试");
+      if (!solveSite.origin && !navigator.onLine) throw new Error("当前离线，请联网后重试");
       if (!prompt.trim() || prompt.trim().length > 4000) throw new Error("请提供 1–4000 字的可核对题干");
       const result = await solveQuestion(solveSite, verificationHost.current, prompt, controller.signal,
         () => setStatus("答案待生成 · 正在请求解题…"), image);

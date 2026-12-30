@@ -186,16 +186,58 @@ test("disabled status leaves details usable without requesting a challenge", asy
   expect(external).toBe(0);
 });
 
+// Only the mock bridge uses browser routing to exercise the existing Worker fixtures.
+async function installTransport(page: Page, origin: string) {
+  await page.addInitScript(api => {
+    const routed = window.fetch.bind(window);
+    const pending = new Map<string, AbortController>();
+    Object.assign(window, {
+      mockTransport: async (method: string, input: {
+        id: string; op: string; payload?: object; ticket?: string; trial?: string; verifier?: string;
+      }) => {
+        const { id, op, payload, ticket, trial, verifier } = input;
+        if (method === "abortExchange") return pending.get(id)?.abort();
+        if (!/^[a-f0-9]{64}$/.test(id) || !["status", "activate", "ticket", "solve"].includes(op)) throw Error("INVALID");
+        const controller = new AbortController();
+        pending.set(id, controller);
+        try {
+          const response = await routed(api + "/api/solve" + (op === "solve" ? "" : "/" + op), {
+            signal: controller.signal, method: payload ? "POST" : "GET", body: JSON.stringify(payload),
+            headers: {
+              ...(trial && { "X-Ticang-Trial": trial }),
+              ...(ticket && { Authorization: "Bearer " + ticket }),
+              ...(verifier && { "X-Ticang-Verifier": verifier }),
+            },
+          });
+          return { status: response.status, type: response.headers.get("Content-Type"), body: await response.text() };
+        } catch {
+          throw Error("CONNECT");
+        } finally {
+          pending.delete(id);
+        }
+      },
+    });
+    window.fetch = (url, options) => {
+      if (String(url).startsWith(api + "/api/solve")) throw Error("WebView transport blocked");
+      return routed(url, options);
+    };
+  }, origin);
+}
+
 test("Android bridge sends a fresh commitment only after consent, then redeems it for the approved crop", async ({page}) => {
   const origin = "https://ticang.example";
   const bindings: string[] = [];
   await page.exposeFunction("recordBinding", (binding: string) => bindings.push(binding));
+  await installTransport(page, origin);
   await page.addInitScript(api => {
     Object.defineProperty(window, "androidBridge", { value: {} });
     Object.defineProperty(window, "Capacitor", { writable: true, value: {
-      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel"].map(name => ({ name, rtype: "promise" })) }],
+      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel", "exchange", "abortExchange"].map(name => ({ name, rtype: "promise" })) }],
       nativePromise: async (plugin: string, method: string, data: { binding: string }) => {
         if (plugin !== "SolveCheck") return {};
+        if (method === "exchange" || method === "abortExchange") {
+          return (window as Window & { mockTransport(method: string, input: unknown): Promise<unknown> }).mockTransport(method, data);
+        }
         if (method === "configuration") return { origin: api };
         if (method !== "verify" || Object.keys(data).join() !== "binding") throw Error("unexpected bridge data");
         const record = (window as Window & { recordBinding?: (value: string) => Promise<number> }).recordBinding!;
@@ -249,15 +291,19 @@ test("Android bridge sends a fresh commitment only after consent, then redeems i
 });
 
 async function olderAndroid(page: Page, origin: string) {
+  await installTransport(page, origin);
   await page.addInitScript(api => {
     Object.defineProperty(AbortSignal, "any", { value: undefined });
     Object.defineProperty(AbortSignal, "timeout", { value: undefined });
     Object.defineProperty(AbortSignal.prototype, "throwIfAborted", { value: undefined });
     Object.defineProperty(window, "androidBridge", { value: {} });
     Object.defineProperty(window, "Capacitor", { writable: true, value: {
-      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel"].map(name => ({name, rtype: "promise"})) }],
+      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel", "exchange", "abortExchange"].map(name => ({name, rtype: "promise"})) }],
       nativePromise: async (plugin: string, method: string, data: { binding?: string }) => {
         if (plugin !== "SolveCheck") return {};
+        if (method === "exchange" || method === "abortExchange") {
+          return (window as Window & { mockTransport(method: string, input: unknown): Promise<unknown> }).mockTransport(method, data);
+        }
         if (method === "configuration") return { origin: api };
         if (method === "verify" && data.binding?.length === 64) return { challenge: "synthetic-trial" };
         return {};
@@ -414,6 +460,6 @@ test("activation from settings never automatically resubmits a failed POST", asy
   await page.getByText("云解题连接 / 激活").tap();
   await page.getByLabel("云解题试用激活码").fill("cd".repeat(32));
   await page.getByText("激活云解题试用").tap();
-  await expect(page.getByText(/无法连接试用服务/)).toBeVisible();
+  await expect(page.getByText(/联网失败/)).toBeVisible();
   expect(posts).toBe(1);
 });

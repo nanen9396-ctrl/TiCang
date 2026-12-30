@@ -20,6 +20,23 @@ import java.util.Collections;
 
 @CapacitorPlugin(name = "SolveCheck")
 public class SolveCheck extends Plugin {
+    private final SolveTransport transport = new SolveTransport();
+
+    @PluginMethod
+    public void exchange(PluginCall call) {
+        if (!supported()) {
+            call.reject("INVALID");
+            return;
+        }
+        transport.send(call);
+    }
+
+    @PluginMethod
+    public void abortExchange(PluginCall call) {
+        transport.cancel(call.getString("id", ""));
+        call.resolve();
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AlertDialog active;
     private String activeBinding;
@@ -125,6 +142,7 @@ public class SolveCheck extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        transport.close();
         if (active != null) active.dismiss();
     }
 }
