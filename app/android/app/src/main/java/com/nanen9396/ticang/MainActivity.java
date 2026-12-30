@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DisabledHttp.class);
         registerPlugin(SolveCheck.class);
         super.onCreate(state);
+        if (bridge == null) return; // Capacitor is displaying its missing-WebView fallback.
         bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
