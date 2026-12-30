@@ -8,7 +8,7 @@ export function tags(q: StoredQuestion, now: Date) {
   return [
     questionMastered(q, now) ? "毕业" : "待复习",
     isDue(q, now) && "今天到期",
-    q.reviews?.at(-1)?.mastered === false && "没掌握",
+    q.reviews?.[q.reviews.length - 1]?.mastered === false && "没掌握",
     !q.answer && "答案待生成",
     q.source === "AI 生成答案" && q.verification !== "已确认" && "AI未核对",
     q.source === "原图已改正答案" && "原图已改正",

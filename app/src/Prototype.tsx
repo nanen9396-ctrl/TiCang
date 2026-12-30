@@ -819,6 +819,16 @@ async function selectedFile(image: Blob, crop?: Crop) {
   }
 }
 
+function newQuestionId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // WebView before Chromium 92 has getRandomValues but lacks randomUUID.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResult, onSaved, details, recognitionImage }: {
   flow: FlowControls; crop?: Crop; image: File | null; recognizedText: string; manual: boolean;
   emptyResult: boolean; onSaved?: () => void; details?: OcrDetails; recognitionImage?: File;
@@ -870,7 +880,7 @@ function ConfirmQuestion({ flow, image, crop, recognizedText, manual, emptyResul
     setSaving(true);
     setError("");
     const question: StoredQuestion = {
-      id: crypto.randomUUID(),
+      id: newQuestionId(),
       prompt: prompt.trim() || "原图题（待校对）",
       sample: image?.name.startsWith("示例-") ? "示例" : undefined,
       crop, ocr,
@@ -952,7 +962,7 @@ function OcrHints({ quality }: { quality: OcrDetails }) {
       <p>黄底提示字符或整词置信度较低，请对照原图修正</p>
       <p className="ocr-transcription">{quality.low.map(({ start, end }, index) => <Fragment key={start}>
         {quality.transcript.slice(quality.low[index - 1]?.end ?? 0, start)}<mark>{quality.transcript.slice(start, end)}</mark>
-      </Fragment>)}{quality.transcript.slice(quality.low.at(-1)?.end)}</p>
+      </Fragment>)}{quality.transcript.slice(quality.low[quality.low.length - 1]?.end)}</p>
     </>}
     {quality.tilt !== null && <p>检测到多行文字可能倾斜约 {Math.abs(quality.tilt)}°，可返回选图调整角度后重识。</p>}
   </div>;
@@ -1452,7 +1462,7 @@ function groupData(questions: readonly StoredQuestion[], id: string, now: Date) 
     items,
     due: items.filter((q) => isDue(q, now)).length,
     master: masteryOf(items, now),
-    updated: formatStudyDate(items.map((q) => q.updatedAt ?? q.createdAt).sort().at(-1), now),
+    updated: formatStudyDate(items.map((q) => q.updatedAt ?? q.createdAt).sort().pop(), now),
   };
 }
 
@@ -1635,7 +1645,7 @@ function HomeView({ flow }: { flow: FlowControls }) {
   const shown = groups.filter(({ title }) => title.includes(query.trim()));
   const name = profile.name.trim() || "题仓用户";
   const avatar = Array.from(name)[0];
-  const oldest = questions.at(-1);
+  const oldest = questions[questions.length - 1];
   const studyDays = oldest ? Math.max(1, (calendarDay(now) - calendarDay(new Date(oldest.createdAt))) / 86_400_000 + 1) : 0;
   const selectTab = (next: typeof tab) => {
     keyboard.hide();

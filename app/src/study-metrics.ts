@@ -44,7 +44,7 @@ export function wrongCount(question: StoredQuestion, now: Date): number {
 
 export function nextReviewDay(question: StoredQuestion): Date | null {
   const reviews = question.reviews ?? [];
-  const last = reviews.at(-1);
+  const last = reviews[reviews.length - 1];
   if (!last) return calendarDay(new Date(question.createdAt));
   const mastered = masteryRun(reviews);
   // ponytail: a local 1/2/4-day interval is enough until a scheduling algorithm exists.
@@ -131,7 +131,7 @@ export function formatStudyDate(iso: string | undefined, now: Date): string {
 // Early practice cannot accelerate graduation. A miss always schedules tomorrow.
 export function gradePractice(q: StoredQuestion, mastered: boolean, now: Date) {
   if (mastered || isDue(q, now)) return reviewQuestion(q, mastered, now);
-  if (Date.parse(q.reviews?.at(-1)?.at ?? q.createdAt) >= now.getTime()) return q;
+  if (Date.parse(q.reviews?.[q.reviews.length - 1]?.at ?? q.createdAt) >= now.getTime()) return q;
   return { ...q, reviews: [...(q.reviews ?? []), { at: now.toISOString(), mastered }] };
 }
 
