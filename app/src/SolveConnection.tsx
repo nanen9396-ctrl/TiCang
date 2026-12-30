@@ -57,6 +57,7 @@ export function SolveSettings() {
 
 function StatusDiagnostic() {
   const pending = useRef<AbortController | null>(null);
+  const reportElement = useRef<HTMLParagraphElement>(null);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -81,7 +82,22 @@ function StatusDiagnostic() {
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(report);
+      // Older Android WebViews can reject the async clipboard API.
+      const selection = window.getSelection();
+      const element = reportElement.current;
+      let copied = false;
+      if (selection && element) {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+          copied = document.execCommand("copy");
+        } finally {
+          selection.removeAllRanges();
+        }
+      }
+      if (!copied) await navigator.clipboard.writeText(report);
       setFeedback("诊断报告已复制");
     } catch {
       setFeedback("请长按报告文字复制");
@@ -96,7 +112,7 @@ function StatusDiagnostic() {
       <button type="button" className="choice-chip" onClick={() => pending.current?.abort()}>取消诊断</button>
     </> : <button type="button" className="choice-chip" onClick={run}>运行连接诊断</button>}
     {report && <>
-      <p className="solve-report">{report}</p>
+      <p ref={reportElement} className="solve-report">{report}</p>
       <button type="button" className="choice-chip" onClick={copy}>复制诊断报告</button>
     </>}
     {feedback && <p role="status">{feedback}</p>}
