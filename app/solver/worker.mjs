@@ -1,6 +1,7 @@
 import { androidCors, challengePage, isAndroid } from "./android.mjs";
 import { digest, available, configured, issueTicket, markedSubrequest, prune, reserve, visitorKey } from "./admission.mjs";
 import { cleanJpeg } from "../src/solve-image.ts";
+import { recordUsage } from "./usage.mjs";
 import { completion, solution } from "./deepseek.mjs";
 import { activateTrial, activeTrial, trialVisitor } from "./trial.mjs";
 
@@ -98,7 +99,7 @@ async function handle(request, env, url, android, trial = false) {
     }
   } catch { return json({ error: "unavailable" }, 503); }
 
-  let body, prompt, image, binding;
+  let body, prompt, image, binding, reservation;
   try {
     body = await readJson(request.body, issue ? 2400 : maxBytes);
     if (issue) {
@@ -131,7 +132,8 @@ async function handle(request, env, url, android, trial = false) {
       if (credential === false) return json({ error: "challenge" }, 403);
       return credential ? json({ ticket: credential }) : json({ error: "limited" }, 429);
     }
-    if (!(await reserve(env.BUDGET, ticket, visitor, binding, trial))) return json({ error: "limited" }, 429);
+    reservation = await reserve(env.BUDGET, ticket, visitor, binding, trial);
+    if (!reservation) return json({ error: "limited" }, 429);
   } catch {
     return request.signal.aborted ? json({ error: "cancelled" }, 499) : json({ error: "unavailable" }, 503);
   }
@@ -149,7 +151,14 @@ async function handle(request, env, url, android, trial = false) {
       void response.body?.cancel();
       return json({ error: "upstream" }, 502);
     }
-    const result = solution(await readJson(response.body, 32_768));
+    const data = await readJson(response.body, 32_768);
+    const result = solution(data);
+    signal.throwIfAborted();
+    if (env.SOLVE_USAGE_REVIEW === "true" && response.status === 200 && result?.status === "solved") {
+      // A receipt is evidence for manual reconciliation only. Accounting
+      // failures leave the full debit and must not cause another model call.
+      await recordUsage(env.BUDGET, reservation, data, signal).catch(() => {});
+    }
     signal.throwIfAborted();
     return result ? json(result) : json({ error: "upstream" }, 502);
   } catch {

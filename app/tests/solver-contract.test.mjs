@@ -226,7 +226,8 @@ test("input constraints and strict model response stay within the contract", asy
 });
 
 test("aborted or timed-out model requests stay charged and are never retried", async t => {
-  const { send, ticket, mock, calls, db } = harness(t);
+  const { send, ticket, mock, calls, db, env } = harness(t);
+  enableReview(db, env);
   const controller = new AbortController();
   const started = Promise.withResolvers();
   mock.reply = ({ signal }) => new Promise((_, reject) => {
@@ -242,6 +243,7 @@ test("aborted or timed-out model requests stay charged and are never retried", a
   const keepAlive = setTimeout(() => {}, 1000);
   t.after(() => clearTimeout(keepAlive));
   assert.equal((await send(await ticket())).status, 504);
+  assert.deepEqual(totals(db), [2099200,2099200,631604,631604]);
   assert.equal(calls.length, 2);
   assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 2);
 });
@@ -484,4 +486,136 @@ test("trial credentials, approved payload and live grants gate one-use tickets a
   assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 2);
   assert.equal(db.prepare("SELECT microusd_total FROM solve_public_policy").get().microusd_total, 2 * 315802);
   assert.equal(db.prepare("SELECT used_total FROM solve_trials WHERE code_digest=?").get(await digest(firstCode)).used_total, 2);
+});
+
+const migration = readFileSync(new URL("../solver/settlement.sql", import.meta.url), "utf8");
+const openWindow = `INSERT INTO solve_price_windows(tariff,currency,valid_until)
+  VALUES ('flash-1214-3-12-v1','USD',unixepoch()+300)`;
+const confirm = `INSERT INTO solve_confirmations
+  (provider_digest,revision,input_tokens,output_tokens,currency,charged_microunits) VALUES (?,1,101,20,'USD',?)`;
+const totals = db => Object.values(db.prepare(`SELECT tokens_today,tokens_total,microusd_today,microusd_total
+  FROM solve_public_policy`).get());
+
+function metered(overrides = {}) {
+  const { choices } = envelope(solved);
+  choices[0].index = 0;
+  return {
+    choices, id: crypto.randomUUID(), model: "deepseek-flash", object: "chat.completion",
+    created: Math.floor(Date.now()/1000),
+    usage: { prompt_tokens: 101, completion_tokens: 20, total_tokens: 121,
+      prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: 91, prompt_tokens_details: { cached_tokens: 10 } },
+    ...overrides,
+  };
+}
+
+function enableReview(db, env) {
+  db.exec(migration);
+  db.exec(openWindow);
+  env.SOLVE_USAGE_REVIEW = "true";
+}
+
+test("only new matched bills release unused peak headroom, never request counts", async t => {
+  const { db, env, solve, mock, issue } = harness(t);
+  mock.reply = () => Response.json(metered());
+  assert.equal((await solve()).status, 200);
+  enableReview(db, env);
+  db.exec(migration);
+  db.exec(`UPDATE solve_budget SET total_limit=6;
+    UPDATE solve_public_policy SET total_microusd=632000,total_tokens=2100000`);
+  assert.equal(db.prepare("SELECT count(*) FROM solve_receipts").get()["count(*)"], 0);
+  for (let i = 1; i <= 5; i++) {
+    const data = metered();
+    mock.reply = () => Response.json(data);
+    assert.equal((await solve()).status, 200);
+    const held = 631604 + (i-1)*55;
+    assert.equal(totals(db)[3], held);
+    assert.equal((await issue()).status, 429);
+    const id = await digest(data.id);
+    assert.throws(() => db.prepare(confirm).run(id, 56));
+    assert.equal(totals(db)[3], held);
+    db.prepare(confirm).run(id, 50);
+    assert.throws(() => db.prepare(confirm).run(id, 50), /duplicate/);
+    const tokens = 1049600 + i*121, cost = 315802 + i*55;
+    assert.deepEqual(totals(db), [tokens,tokens,cost,cost]);
+  }
+  assert.equal((await issue()).status, 429);
+  assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 6);
+  assert.equal(db.prepare("SELECT used FROM solve_visitors").get().used, 6);
+});
+
+test("incomplete, inconsistent, extra, stale, uncertain or replayed usage cannot release funds", async t => {
+  const { db, env, solve, mock } = harness(t);
+  enableReview(db, env);
+  const { usage } = metered();
+  const valid = metered();
+  const samples = [metered({ usage: undefined }), metered({ model: "other" }), metered({ created: 0 }),
+    metered(envelope({status:"uncertain"})), ...[
+      {total_tokens: 0}, {prompt_tokens: -1}, {completion_tokens: 1.5}, {prompt_cache_hit_tokens: 9},
+      {prompt_tokens_details: undefined}, {completion_tokens: 1025, total_tokens: 1126},
+      {server_tool_use: {}}, {completion_tokens_details:{reasoning_tokens:21}},
+    ].map(fields => metered({usage: {...usage,...fields}})), valid, valid];
+  for (const sample of samples) {
+    mock.reply = () => Response.json(sample);
+    assert.equal((await solve()).status, 200);
+  }
+  assert.equal(db.prepare("SELECT count(provider_digest) AS n FROM solve_receipts").get().n, 1);
+  assert.equal(totals(db)[3], samples.length * 315802);
+});
+
+test("UTC rollover, reapproval, repricing and D1 failures retain full debits", async t => {
+  for (const change of [
+    "UPDATE solve_receipts SET reserved_at=reserved_at-86400",
+    "UPDATE solve_public_policy SET approved=0; UPDATE solve_public_policy SET approved=1",
+    openWindow, "UPDATE solve_price_windows SET valid_until=0",
+    "CREATE TRIGGER fail AFTER UPDATE ON solve_public_policy BEGIN SELECT RAISE(ABORT,'DB error'); END",
+    "CREATE TRIGGER fail BEFORE UPDATE ON solve_receipts BEGIN SELECT RAISE(ABORT,'DB error'); END",
+  ]) {
+    const { db, env, solve, mock } = harness(t);
+    enableReview(db, env);
+    const data = metered();
+    mock.reply = () => Response.json(data);
+    if (change.includes("ON solve_receipts")) db.exec(change);
+    assert.equal((await solve()).status, 200);
+    if (!change.includes("ON solve_receipts")) db.exec(change);
+    const id = await digest(data.id);
+    assert.throws(() => db.prepare(confirm).run(id, 50));
+    assert.deepEqual(totals(db), [1049600,1049600,315802,315802]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM solve_confirmations").get().n, 0);
+  }
+});
+
+test("CNY invoices use the published CNY ceiling and keep USD peak headroom", async t => {
+  const { db, env, solve, mock } = harness(t);
+  db.exec(migration);
+  db.exec(openWindow.replace("'USD'", "'CNY'"));
+  env.SOLVE_USAGE_REVIEW = "true";
+  const data = metered();
+  mock.reply = () => Response.json(data);
+  assert.equal((await solve()).status, 200);
+  const id = await digest(data.id);
+  assert.throws(() => db.prepare(confirm).run(id, 55));
+  const cny = db.prepare(confirm.replace("'USD'", "'CNY'"));
+  assert.throws(() => cny.run(id, 363));
+  cny.run(id, 362);
+  assert.deepEqual(totals(db), [121,121,55,55]);
+});
+
+test("unconfirmed, failed and previous UTC day reservations cannot fund new calls", async t => {
+  const { db, env, solve, mock, issue, calls } = harness(t);
+  enableReview(db, env);
+  db.exec("UPDATE solve_public_policy SET daily_microusd=315802,total_microusd=631604");
+  const data = metered();
+  mock.reply = () => Response.json(data);
+  assert.equal((await solve()).status, 200);
+  assert.equal((await issue()).status, 429);
+  db.exec(`UPDATE solve_receipts SET reserved_at=reserved_at-86400;
+    UPDATE solve_budget SET day=date('now','-1 day');
+    UPDATE solve_public_policy SET day=date('now','-1 day')`);
+  mock.reply = () => Response.json(metered(), {status: 502});
+  assert.equal((await solve()).status, 502);
+  const id = await digest(data.id);
+  assert.throws(() => db.prepare(confirm).run(id, 50));
+  assert.deepEqual(totals(db), [1049600,2099200,315802,631604]);
+  assert.equal((await issue()).status, 429);
+  assert.equal(calls.length, 2);
 });

@@ -115,8 +115,8 @@ export async function reserve(db, ticket, visitor, binding, trial = false) {
   // directly updated ticket independently of the number of quota writes.
   const result = await db.prepare(`UPDATE solve_tickets SET used=1
     WHERE digest=? AND visitor=? AND expires>unixepoch() AND used=0 AND ${headroom(trial)}
-    RETURNING used`).bind(await ticketDigest(ticket, binding, trial), visitor, visitor).first();
-  return result?.used === 1;
+    RETURNING digest`).bind(await ticketDigest(ticket, binding, trial), visitor, visitor).first();
+  return result?.digest;
 }
 
 export async function prune(db) {

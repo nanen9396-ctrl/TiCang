@@ -104,6 +104,39 @@ UPDATE solve_public_policy SET approved=1 WHERE id=1;
 
 紧急停用时先在 D1 执行 `UPDATE solve_public_policy SET approved=0 WHERE id=1;`，随即停止新的预算预留，包括此前签发、尚未使用的凭证。再将 Worker 的 `SOLVE_ENABLED` 改为 `"false"`。已获得预留或已发出的请求可能完成或计费。如需阻止上游继续接受调用，在供应商侧撤销凭证。恢复时重验授权有效期及可用余额，保留已有计数。
 
+## 可选的逐笔对账与回滚
+
+**默认保留整笔预留。** Chat Completion 的 usage 提供 token 数，缺少最终实扣、币种和锁价证明。尚未验证供应商能否导出逐笔匹配的最终账单。若仅有余额差、聚合账单或模型返回的用量，继续全额占用。该功能只调整题仓内部预算。维护者必须独立核账，D1 无法验证人工录入是否真实。客户端没有对账、改限额或发放次数的接口。[响应字段](https://api-docs.deepseek.com/api/create-chat-completion/) · [美元价格](https://api-docs.deepseek.com/quick_start/pricing/) · [人民币价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [图像计量](https://api-docs.deepseek.com/guides/vision/)
+
+- 每次仍先在票据核销事务中占用完整 1,049,600 token 和 315,802 microUSD。设置更高预留时只走原有保守规则。日限额、累计限额都必须能覆盖下一整笔。对账只扣回未用的 token 和费用，访客、试用码和全局请求次数全部保留。两张单次码最多共两次。
+- 本版本按 Flash 1214 峰时价，输入含图像且一律按缓存未命中。每百万输入/输出分别为 USD 0.30/1.20 或 CNY 2/8。D1 保留 ceil((3×输入+12×输出)/10) microUSD。人民币账单还必须满足实扣微元 ≤ 2×输入+8×输出。两组定价比例为 20/3，独立于外汇汇率。按这组价格，人民币 5.88 元对应的理论预算上界为 882,000 microUSD，单次最大 2.105344 元。实际仍须先核实账户币种、可用余额、其他占用和安全余量，取批准额度与可覆盖额度中较低者。禁止据此自动提额。
+- 仅新票据可留下预留摘要、价格批次、时间、响应 ID 的 SHA-256 和计数。仅 HTTP 200、单个有效 solved 结果、模型匹配、用量完整且一致时尝试记录。重复响应 ID、异常字段、未确认、跨 UTC 日、失败、取消、超时和历史请求均保留全额。即使取消与记录写入同时发生，记录本身也无法释放预算。维护者必须排除取消、失败及状态不明请求，无法确认则跳过。
+
+### 经批准后上线
+
+1. 仅授予维护者 D1 管理权限。先关闭 D1 批准和 Worker 总开关，等在途请求结束，备份并核对既有账本、试用码计数和上限。已有前三份迁移的库仅需执行一次 `solver/settlement.sql`，重复执行安全。新增表和触发器无历史回填。核对原计数、批准状态及新表为空，确认所有触发器存在。迁移失败保持关闭。
+2. 更新 API Worker，保留 APK trial、Web 关闭及原有防刷配置。默认省略 `SOLVE_USAGE_REVIEW`。只有可独立核实逐笔最终账单时才设为字符串 `"true"`。核实授权、价格与限额后恢复原批准值和总开关。客户端无需更新。
+3. 由维护者核对模型、币种、费率和有效期，在 D1 新建短期价格批次。下例仅适用于已确认人民币账户，美元账户用 USD。有效期最多 24 小时，建议在 UTC 日界前截止。没有有效批次时保留原固定预留。
+
+```sql
+INSERT INTO solve_price_windows(tariff,currency,valid_until)
+VALUES ('flash-1214-3-12-v1','CNY',min(unixepoch()+3600,unixepoch(date('now','+1 day'))));
+```
+
+4. 在受控环境对供应商最终账单的原始响应 ID 按 UTF-8 计算 SHA-256 小写十六进制。逐笔核对唯一性、成功状态、同一模型和价格批次、币种、含图输入及完整输出。实扣按账单币种向上取整到微元或微美元。只用账单数据绑定下列参数，禁止从预留表直接批量复制确认。单条 INSERT 触发原子结算。重复确认会报错，状态不明时先按摘要查询确认表，禁止手工补扣或重置。
+
+```sql
+INSERT INTO solve_confirmations
+  (provider_digest,revision,input_tokens,output_tokens,currency,charged_microunits)
+VALUES (?1,?2,?3,?4,?5,?6);
+```
+
+### 价格变化或回滚
+
+立即执行 `UPDATE solve_public_policy SET approved=0 WHERE id=1;`，再关闭 Worker 总开关。批准从 1 变 0 会使当前批次失效。新批次也会永久排除旧批次。供应商静默变价无法靠 usage 检测，任何不确定性均停止确认。新价格超出本版假设时需重新评估预留下限并升级计价规则。
+
+回滚时删除 Worker 的 `SOLVE_USAGE_REVIEW` 配置并恢复 22796c1 的 Worker。保留所有 D1 表、触发器、历史确认和净计数。停用期间核查在途费用、剩余预算与所有限额，无法核实则保持关闭。禁止用迁移前快照覆盖后续消费。
+
 ## 免费条件
 
 截至 2026-12-29 的官方文档显示，下列公共能力有免费档。具体账户剩余额度、区域与配置需管理员核实。
@@ -119,6 +152,6 @@ UPDATE solve_public_policy SET approved=1 WHERE id=1;
 ## 逐题流程与数据
 
 - 本机保存原图及题干后，可在题目详情查看待发送文字。明确订正与用户答案优先；有变化时保存前再次核对本机记录。逐题提示 DeepSeek 处理及 Turnstile 校验。用户可以拒绝，也可不附图。选择附图时，在本机调整裁框、遮挡姓名和学校，对照压缩预览后确认。题干里可识别的个人信息也需先移除；私人笔记、试答、原图文件和其他题目留在本机。
-- Worker 向 Siteverify 校验成功标记、hostname、action 与挑战时间。每个通过的挑战最多签发一枚高随机性匿名凭证，有效 90 秒，与该日网络键绑定。D1 只存凭证和挑战的摘要、一个基于 UTC 日期的带密钥网络摘要、到期时间及预算计数。网络按 IPv4 或 IPv6 /64 分组，共享网络会共用额度。凭证核销、访客计数与全站预留由同一条 D1 语句原子完成。跨午夜需重新校验。过期记录由每小时任务清理。应用不记录或保存原题、请求图片、原始挑战、密钥或完整 IP。IP 在 Worker 内用于派生网络摘要；Turnstile 作为第三方仍会处理网络与浏览器信号。[Turnstile 隐私](https://www.cloudflare.com/turnstile-privacy-policy/)
+- Worker 向 Siteverify 校验成功标记、hostname、action 与挑战时间。每个通过的挑战最多签发一枚高随机性匿名凭证，有效 90 秒，与该日网络键绑定。基础账本只存凭证和挑战的摘要、一个基于 UTC 日期的带密钥网络摘要、到期时间及预算计数。网络按 IPv4 或 IPv6 /64 分组，共享网络会共用额度。凭证核销、访客计数与全站预留由同一条 D1 语句原子完成。跨午夜需重新校验。过期记录由每小时任务清理。应用不记录或保存原题、请求图片、原始挑战、密钥或完整 IP。IP 在 Worker 内用于派生网络摘要；Turnstile 作为第三方仍会处理网络与浏览器信号。[Turnstile 隐私](https://www.cloudflare.com/turnstile-privacy-policy/)
 - 文字最多 4000 UTF-16 单元。客户端核对支持格式、MIME、魔数和体积，选区压缩为长边不超 1280 像素、体积不超 512 KiB 的 JPEG，去除 EXIF、注释等元数据。Worker 再核对数据 URL、魔数、分段、尺寸和字节数。整个解题请求最多 720000 字节。Siteverify 超时 5 秒。Cloudflare 默认不缓存这些响应。
 - Worker 使用 DeepSeek Flash 非流式 JSON，关闭思考，最多 1024 输出 token，上游响应不超过 32768 字节。只接受正常完成的单条助手消息，结果须为 `{"status":"solved","answer":"简答","points":"要点"}` 或 `{"status":"uncertain"}`。上游超时 20 秒，可在请求期间取消。离线、拒答、欠条件或失败均保留待生成和原图。AI 答案标为待核对，可确认、存疑或手改。[DeepSeek 协议](https://api-docs.deepseek.com/api/create-chat-completion/)
