@@ -104,8 +104,8 @@ function StatusDiagnostic() {
     }
   };
 
-  return <section className="panel">
-    <h2>连接诊断</h2>
+  return <details className="panel">
+    <summary>连接诊断</summary>
     <p className="p-sub">仅查询一次服务状态，不发送试用凭证或题目。报告仅在本页显示，耗时单位为毫秒。</p>
     {busy ? <>
       <p role="status">正在诊断，最长等待 31 秒…</p>
@@ -116,5 +116,5 @@ function StatusDiagnostic() {
       <button type="button" className="choice-chip" onClick={copy}>复制诊断报告</button>
     </>}
     {feedback && <p role="status">{feedback}</p>}
-  </section>;
+  </details>;
 }

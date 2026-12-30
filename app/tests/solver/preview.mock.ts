@@ -494,6 +494,8 @@ test("status diagnostic excludes stored trial, distinguishes native and bridge t
   await page.getByRole("button", { name: "我的", exact: true }).tap();
   await page.getByText("云解题连接 / 激活").tap();
   await expect(page.getByText(/云解题连接超时（原生网络）/)).toBeVisible();
+  await expect(page.getByText("运行连接诊断")).not.toBeVisible();
+  await page.locator("summary").filter({ hasText: "连接诊断" }).tap();
   const run = page.getByText("运行连接诊断");
   await run.tap();
   const report = page.locator(".solve-report");
