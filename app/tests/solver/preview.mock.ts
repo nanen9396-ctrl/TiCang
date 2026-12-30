@@ -246,3 +246,71 @@ test("Android bridge sends a fresh commitment only after consent, then redeems i
   expect(new Set(bindings).size).toBe(2);
   expect(await saved(page)).toMatchObject({ bytes: before.bytes, note: before.note, verification: "待核对" });
 });
+
+test("APK trial activation binds an invitation to this client before any question leaves the device", async ({page}) => {
+  const origin = "https://ticang-api.fixture.workers.dev";
+  const invitation = "ab".repeat(32);
+  await page.addInitScript(api => {
+    Object.defineProperty(window, "androidBridge", { value: {} });
+    Object.defineProperty(window, "Capacitor", { writable: true, value: {
+      PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel"].map(name => ({name, rtype: "promise"})) }],
+      nativePromise: async (plugin: string, method: string, data: { binding?: string }) => {
+        if (plugin !== "SolveCheck") return {};
+        if (method === "configuration") return { origin: api };
+        if (method === "verify" && data.binding?.length === 64) return { challenge: "synthetic-trial" };
+        return {};
+      },
+    } });
+  }, origin);
+  const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" };
+  let activated = false;
+  let client = "";
+  let downstream = 0;
+  await page.route(origin + "/api/solve/status", route => route.fulfill({
+    headers, json: { enabled: true, mode: "trial", activated, siteKey: "test" },
+  }));
+  await page.route(origin + "/api/solve/activate", route => {
+    const data = route.request().postDataJSON();
+    expect(Object.keys(data).sort()).toEqual(["client", "code"]);
+    expect(data.code).toBe(invitation);
+    expect(data.client).toMatch(/^[0-9a-f]{64}$/);
+    expect(data.client).not.toBe(invitation);
+    client = data.client;
+    activated = true;
+    return route.fulfill({ headers, json: { activated: true } });
+  });
+  await page.route(origin + "/api/solve/ticket", route => {
+    expect(route.request().headers()["x-ticang-trial"]).toBe(client);
+    expect(route.request().postDataJSON().challenge).toBe("synthetic-trial");
+    downstream++;
+    return route.fulfill({ headers, json: { ticket } });
+  });
+  await page.route(origin + "/api/solve", route => {
+    expect(route.request().headers()["x-ticang-trial"]).toBe(client);
+    expect(route.request().postDataJSON()).toEqual({ prompt });
+    downstream++;
+    return route.fulfill({ headers, json: { status: "uncertain" } });
+  });
+  await open(page);
+  const before = await saved(page);
+  await expect(page.getByText("同意仅发送题干")).toHaveCount(0);
+  const entry = page.getByLabel("云解题试用激活码");
+  await entry.fill("invalid");
+  await page.getByText("激活云解题试用").tap();
+  await expect(page.getByText(/完整的 64 位试用激活码/)).toBeVisible();
+  expect(downstream).toBe(0);
+  await entry.fill(invitation);
+  await page.getByText("激活云解题试用").tap();
+  await expect(page.getByText("同意仅发送题干")).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  expect(downstream).toBe(0);
+  await page.reload();
+  await page.locator(".recent-list .q-card").tap();
+  await page.getByTestId("flow-current").locator(".q-card").tap();
+  await expect(page.getByText("同意仅发送题干")).toBeVisible();
+  page.once("dialog", d => d.accept());
+  await page.getByText("同意仅发送题干").tap();
+  await expect(page.getByText(/无法确定/)).toBeVisible();
+  expect(downstream).toBe(2);
+  expect(await saved(page)).toEqual(before);
+});

@@ -5,7 +5,7 @@ const localOrigin = "https://localhost";
 export function androidCors(response) {
   response.headers.set("Access-Control-Allow-Origin", localOrigin);
   response.headers.set("Access-Control-Allow-Methods", "GET, POST");
-  response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Ticang-Verifier");
+  response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Ticang-Verifier, X-Ticang-Trial");
   response.headers.set("Vary", "Origin");
   return response;
 }
@@ -14,7 +14,7 @@ export function isAndroid(request) {
   return request.headers.get("Origin") === localOrigin;
 }
 
-export function challengePage(siteKey) {
+export function challengePage(siteKey, trial = false) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(siteKey)) return new Response(null, { status: 503 });
   const nonce = crypto.randomUUID();
   return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -28,7 +28,7 @@ function start() {
   TicangCheck.onmessage = function(event) {
     document.getElementById("progress").remove();
     turnstile.render("#check", {
-      sitekey: "${siteKey}", action: "ticang_android", cData: event.data, size: "compact",
+      sitekey: "${siteKey}", action: "${trial ? "ticang_trial" : "ticang_android"}", cData: event.data, size: "compact",
       callback: token => TicangCheck.postMessage("token:" + token),
       "error-callback": fail, "timeout-callback": fail, "expired-callback": fail
     });

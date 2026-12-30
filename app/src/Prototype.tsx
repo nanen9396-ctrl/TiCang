@@ -65,7 +65,8 @@ import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, is
 import { useOfflineStatus } from "./offline-status";
 import type { OcrDetails } from "./ocr-quality";
 import { SolvePreview } from "./SolvePreview";
-import { getSolveSite, solveQuestion, type SolveSite } from "./solve-client";
+import { SolveActivation } from "./SolveActivation";
+import { getSolveSite, solveQuestion, SolveTrialInactive, type SolveSite } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
 import "./ticang-redesign.css";
@@ -658,7 +659,12 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
       setVerification(saved.verification);
       setStatus("AI 生成答案已保存，等待核对");
     } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "解题失败，请重试");
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : "解题失败，请重试");
+        if (reason instanceof SolveTrialInactive && solveSite.trial) {
+          setSolveSite({ ...solveSite, trial: { activated: false } });
+        }
+      }
       setStatus("答案待生成 · 原图已保留");
     } finally {
       if (controller.signal.aborted) setStatus("答案待生成 · 已取消");
@@ -773,7 +779,9 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
             ? <p>请先核对题干并保存修改，再尝试解题。</p>
             : checkCorrection(storedQuestion).answer
               ? <p>原图有明确订正，请优先重试识别订正答案。</p>
-              : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
+              : solveSite.trial && !solveSite.trial.activated
+                ? <SolveActivation site={solveSite} onActivated={setSolveSite} />
+                : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
         {solving.current && <button className="choice-chip" type="button" onClick={() => solving.current?.abort()}>取消解题</button>}
         <div ref={verificationHost} />
         {!answer && !solveSite && <p>答案待生成 · 云解题当前不可用</p>}

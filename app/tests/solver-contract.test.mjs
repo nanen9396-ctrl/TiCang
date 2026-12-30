@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "../solver/worker.mjs";
+import { digest } from "../solver/admission.mjs";
 
 const origin = "https://ticang.example";
 const ip = "192.0.2.123";
@@ -50,7 +51,7 @@ function harness(t) {
     return mock.reply(init);
   });
   function request(path, body, { ticket, edge = true, address = ip, signal, headers = {} } = {}) {
-    const req = new Request(origin + "/api/solve" + path, body === undefined ? {} : {
+    const req = new Request((env.SOLVE_ORIGIN || origin) + "/api/solve" + path, body === undefined ? { headers } : {
       method: "POST", body: JSON.stringify(body), signal,
       headers: {
         Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": address,
@@ -304,7 +305,6 @@ test("Android requires Siteverify action and cdata, verifier and exact payload, 
   const android = { headers: { Origin } };
   const verifier = "bc".repeat(32);
   const question = { prompt: "合成题" };
-  const { digest } = await import("../solver/admission.mjs");
   const binding = await digest(JSON.stringify([verifier, question.prompt, null]));
   const proof = { binding, challenge: "mobile-test" };
   assert.equal((await issue(android, proof)).status, 403);
@@ -346,4 +346,134 @@ test("Android requires Siteverify action and cdata, verifier and exact payload, 
   assert.equal((await issue()).status, 503);
   env.SOLVE_ENABLED = "false";
   assert.equal((await request("/android-check")).status, 503);
+});
+
+function trialHarness(t) {
+  const h = harness(t);
+  h.db.exec(readFileSync(new URL("../solver/trial.sql", import.meta.url), "utf8"));
+  Object.assign(h.env, {
+    SOLVE_MODE: "trial",
+    SOLVE_ORIGIN: "https://ticang-api.fixture.workers.dev",
+    WEB_ENABLED: "false",
+    ANDROID_ENABLED: "true",
+  });
+  delete h.env.SOLVE_EDGE_SECRET;
+  const native = (client, headers = {}) => ({
+    edge: false,
+    headers: { Origin: "https://localhost", ...(client && { "X-Ticang-Trial": client }), ...headers },
+  });
+  async function invite(code, daily = 1, total = 2) {
+    h.db.prepare(`INSERT INTO solve_trials (code_digest, expires, daily_limit, total_limit)
+      VALUES (?,unixepoch()+900,?,?)`).run(await digest(code), daily, total);
+  }
+  const activate = (code, client) => h.request("/activate", { code, client }, native());
+  return { ...h, native, invite, activate };
+}
+
+test("workers.dev refuses public mode, and trial activation needs an invitation, approval, and both migrations", async t => {
+  const { env, db, request, issue, native, invite, activate, calls, checks } = trialHarness(t);
+  const code = "ab".repeat(32), client = "de".repeat(32);
+  await invite(code);
+  env.SOLVE_MODE = "public";
+  env.SOLVE_EDGE_SECRET = "10".repeat(32);
+  env.WEB_ENABLED = "true";
+  assert.equal((await request("/status")).status, 503);
+  assert.equal((await issue(native(client))).status, 503);
+  env.SOLVE_MODE = "trial";
+  assert.equal((await request("/status", undefined, native())).status, 503);
+  env.WEB_ENABLED = "false";
+  assert.equal((await request("/status")).status, 503);
+  assert.deepEqual(await (await request("/status", undefined, native())).json(),
+    { enabled: true, siteKey: "public-test-key", mode: "trial", activated: false });
+  assert.match(await (await request("/android-check")).text(), /ticang_trial/);
+  const preflight = await worker.fetch(new Request(env.SOLVE_ORIGIN + "/api/solve/activate", {
+    method: "OPTIONS", headers: { Origin: "https://localhost" },
+  }), env);
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get("Access-Control-Allow-Headers"), /X-Ticang-Trial/);
+  assert.equal((await issue(native(client, {
+    "CF-Connecting-IP": "192.0.2.15", "x-real-ip": "192.0.2.16", Cookie: "auth=forged",
+  }), { binding: "ab".repeat(32), challenge: "synthetic" })).status, 403);
+  assert.equal((await activate("0".repeat(64), client)).status, 403);
+  assert.equal((await request("/activate", { code, client })).status, 503);
+  assert.equal((await activate(code, code)).status, 403);
+  db.exec("UPDATE solve_public_policy SET approved=0");
+  assert.equal((await activate(code, client)).status, 503);
+  db.exec("UPDATE solve_public_policy SET approved=1");
+  const clients = Array.from({length: 8}, (_, index) => String(index + 1).repeat(64));
+  const attempts = await Promise.all(clients.map(proof => activate(code, proof)));
+  assert.equal(attempts.filter(r => r.status === 200).length, 1);
+  const winner = clients[attempts.findIndex(r => r.status === 200)];
+  assert.equal((await activate(code, winner)).status, 200);
+  assert.equal((await (await request("/status", undefined, native(winner))).json()).activated, true);
+  assert.equal((await (await request("/status", undefined, native(client))).json()).activated, false);
+  db.exec("UPDATE solve_trials SET expires=unixepoch()");
+  assert.equal((await activate(code, winner)).status, 403);
+  db.exec("DROP TRIGGER solve_trial_reserve");
+  assert.deepEqual(await (await request("/status", undefined, native())).json(), { enabled: false });
+  assert.equal((await activate(code, winner)).status, 503);
+  assert.deepEqual([calls.length, checks.length], [0, 0]);
+});
+
+test("trial credentials, approved payload and live grants gate one-use tickets and atomic UTC-day quotas", async t => {
+  const { db, env, issue, send, mock, calls, checks, native, invite, activate } = trialHarness(t);
+  const client = "aa".repeat(32), other = "bb".repeat(32), verifier = "cc".repeat(32);
+  const prompt = "合成题";
+  const binding = await digest(JSON.stringify([verifier, prompt, null]));
+  const firstCode = "11".repeat(32), otherCode = "22".repeat(32);
+  await invite(firstCode);
+  await invite(otherCode);
+  assert.equal((await activate(firstCode, client)).status, 200);
+  assert.equal((await activate(otherCode, other)).status, 200);
+  const verified = { ...verification(), hostname: new URL(env.SOLVE_ORIGIN).hostname, action: "ticang_trial", cdata: binding };
+  const check = (client, challenge) => issue(native(client), { binding, challenge });
+  mock.verify = () => Response.json({ ...verified, action: "ticang_android" });
+  assert.equal((await check(client, "wrong-action")).status, 403);
+  mock.verify = () => Response.json({ ...verified, cdata: "0".repeat(64) });
+  assert.equal((await check(client, "wrong-payload")).status, 403);
+  mock.verify = () => Response.json(verified);
+  const proofs = await Promise.all(Array.from({length: 6}, async (_, index) => {
+    const reply = await check(client, "trial-unique-" + index);
+    assert.equal(reply.status, 200);
+    return (await reply.json()).ticket;
+  }));
+  assert.equal((await check(client, "trial-unique-0")).status, 429);
+  const headers = { "X-Ticang-Verifier": verifier };
+  const solve = (credential, client, text = prompt) => send(credential, { prompt: text }, native(client, headers));
+  assert.equal((await solve(proofs[0], other)).status, 429);
+  assert.equal((await solve(proofs[0], client, "替换题")).status, 429);
+  assert.equal((await send(proofs[0], { prompt }, native(client, { ...headers, "CF-Worker": "synthetic" }))).status, 403);
+  assert.equal((await send(proofs[0], { prompt }, native(client, {
+    ...headers, "CF-Connecting-IP": "2a06:98c0:3600:0:0:0:0:103",
+  }))).status, 403);
+  assert.equal(calls.length, 0);
+  // Force a failure in the shared AFTER trigger, after the trial BEFORE
+  // trigger has charged this grant. All writes must roll back together.
+  db.exec(`CREATE TRIGGER fail_ledger BEFORE UPDATE OF tokens_total ON solve_public_policy
+    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`);
+  assert.equal((await solve(proofs[0], client)).status, 503);
+  assert.equal(db.prepare("SELECT sum(used) AS n FROM solve_tickets").get().n, 0);
+  assert.equal(db.prepare("SELECT sum(used_total) AS n FROM solve_trials").get().n, 0);
+  assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 0);
+  assert.equal(db.prepare("SELECT microusd_total FROM solve_public_policy").get().microusd_total, 0);
+  assert.equal(calls.length, 0);
+  db.exec("DROP TRIGGER fail_ledger");
+  const replies = await Promise.all([...proofs, proofs[0]].map(ticket => solve(ticket, client)));
+  assert.equal(replies.filter(r => r.status === 200).length, 1);
+  assert.equal((await check(client, "over-daily")).status, 429);
+  db.exec("UPDATE solve_trials SET day=date('now','-1 day')");
+  const reply = await check(client, "day-two");
+  assert.equal(reply.status, 200);
+  assert.equal((await solve((await reply.json()).ticket, client)).status, 200);
+  assert.equal((await check(client, "over-total")).status, 429);
+  const revoked = (await (await check(other, "before-revoke")).json()).ticket;
+  const checkCount = checks.length;
+  db.prepare("UPDATE solve_trials SET revoked=1 WHERE code_digest=?").run(await digest(otherCode));
+  assert.equal((await solve(revoked, other)).status, 403);
+  assert.equal((await check(other, "after-revoke")).status, 403);
+  assert.equal(checks.length, checkCount);
+  assert.equal(calls.length, 2);
+  assert.equal(db.prepare("SELECT used_total FROM solve_budget").get().used_total, 2);
+  assert.equal(db.prepare("SELECT microusd_total FROM solve_public_policy").get().microusd_total, 2 * 315802);
+  assert.equal(db.prepare("SELECT used_total FROM solve_trials WHERE code_digest=?").get(await digest(firstCode)).used_total, 2);
 });

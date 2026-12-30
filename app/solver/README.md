@@ -15,9 +15,24 @@ TICANG_ANDROID_ORIGIN='' bash android/gradlew -p android assembleDebug
 
 - 产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。包名 `com.nanen9396.ticang`、versionCode 1、versionName 1.0。测试签名仅在隔离设备上安装。原用户升级须沿用原签名，按分发渠道要求提高版本号，先在应用内导出备份。卸载会清除本机题库。
 - 上线前由管理员确定专用 HTTPS API 域名。将最后一行的空值换成实际 `TICANG_ANDROID_ORIGIN='https://api.example.com'`，应与服务端 SOLVE_ORIGIN 完全一致，只接受小写域名、默认端口、无路径和尾斜杠。主机写入 Gradle BuildConfig，改域名须重新构建。没有配置的包不会请求云服务。正式包走仓库既有外部签名流程。客户端无需任何密钥。
-- 按下文设置 API、WAF、Turnstile 和预算。授权后先设 `ANDROID_ENABLED="true"`，保持 `WEB_ENABLED="false"`，最后打开 `SOLVE_ENABLED`。可独立关闭 Android 或总开关。配置齐全的 APK 在待生成题目详情联网读取服务状态，状态请求无题目内容。额度与批准开关由共享 D1 管理。仅在另行批准同源网页解题时启用 WEB_ENABLED，并另配同源静态资源，沿用同一账本及限流绑定。比赛静态包无需该开关。
+- 按对应模式设置 API、Turnstile 和预算。公开域名模式另需 WAF。授权后先设 `ANDROID_ENABLED="true"`，保持 `WEB_ENABLED="false"`，最后打开 `SOLVE_ENABLED`。可独立关闭 Android 或总开关。配置齐全的 APK 在待生成题目详情联网读取服务状态，状态请求无题目内容。额度与批准开关由共享 D1 管理。仅在另行批准同源网页解题时启用 WEB_ENABLED，并另配同源静态资源，沿用同一账本及限流绑定。比赛静态包无需该开关。
 
-## Android 逐题校验
+## workers.dev 受控试用（仅 Android）
+
+Cloudflare 管理 workers.dev 的 zone，统一执行 Browser Integrity Check，账户自己的 WAF 规则无法覆盖。同区 Worker 子请求可以通过 x-real-ip 改写 CF-Connecting-IP，跨区默认使用 2a06:98c0:3600::103。应用拒绝带 CF-Worker 标记或保留地址的试用激活、签票、解题请求。标记缺失、IP、Origin 和 Cookie 均不能授权。公开模式拒绝 workers.dev 和 pages.dev。以后使用自有域名时，可按下文启用原同源公开模式及 WAF。[workers.dev 边界](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) · [请求头](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-worker)
+
+获得部署许可后，在 app 目录操作。此路径无需改现有 DNS 或发布网页。
+
+1. 已执行 budget.sql 和 public-budget.sql 的 ticang-budget 只需在 D1 控制台执行 `solver/trial.sql`。保持 approved=0。用 `SELECT COUNT(*) FROM solve_admission;` 确认结果为 0。
+2. 复制 `solver/wrangler.trial.example.toml` 为同目录已忽略的 `wrangler.toml`。填数据库 ID、实际 `https://ticang-api.<账户子域>.workers.dev` 源和只允许该主机的 Managed Turnstile 公开站点键。保留 trial、WEB_ENABLED=false、SOLVE_ENABLED=false，设置 ANDROID_ENABLED=true。先运行 `pnpm dlx wrangler@4.76.0 deploy --dry-run -c solver/wrangler.toml`，授权发布时去掉 --dry-run。用同一源作为 TICANG_ANDROID_ORIGIN 按上节重打 APK。
+3. 在 Worker 的 Settings → Variables and Secrets 仅以 Secret 写入 TURNSTILE_SECRET_KEY 和获授权的专用 DEEPSEEK_API_KEY。试用模式无需 SOLVE_EDGE_SECRET。禁用请求采样、实时日志、追踪和正文记录。先核实账户免费限额、数据授权、专用余额及价格，再按下文填写预算。visitor_daily 仍须为正，试用的个人次数由每码的 daily_limit 和 total_limit 控制。所有模式共用全站次数、token 和费用预留。
+4. 管理员在可信本机执行 `node solver/create-trial.mjs 48 3 6`（有效小时、UTC 每日次数、累计次数）。命令只输出私有临时目录路径。将 register.sql 在 D1 执行，安全留存 revoke.sql，将 activate.txt 通过私密渠道单独交给使用者，随后清理明文。三个文件权限为 0600，禁止复制到仓库、APK、URL、日志或工单。仅在获授权联调时启用 approved=1 和 SOLVE_ENABLED=true。用户在普通题详情激活，逐题确认是否发送题干及裁图。单码停用执行 revoke.sql，全站停用见下方紧急开关。
+
+激活码为 256 位随机数，首次激活经 HTTPS 正文提交。安装端使用随机种子与激活码计算 HMAC-SHA-256，同一安装可重试，其他凭证无法重复绑定。D1 仅保留码和客户端凭证的摘要及策略计数。APK 在本机 WebView localStorage 保存种子和派生凭证，后续用 X-Ticang-Trial 提交凭证。它是可复制的持有者凭证，无法证明设备或 APK 签名。遗失、泄露或清除应用数据后应撤销再发。每次签票和核销重查有效性。试用 action 为 ticang_trial，票据按试用凭证绑定，可切换网络。触发器在同一条核销语句中扣减个人及共享额度，任一失败整笔回滚。
+
+上线前需另行授权，以合成题验证实际主机可注册、WebView 通过 BIC 和 Turnstile、Siteverify 拒绝重放、同区和跨区标记、D1 并发与撤销、日志设置和 CPU 限制。Rate Limit 在每节点近似计数，激活共用每分钟 10 次，签票与解题按凭证分别限速，验证成功后再限签发总量。公开入口仍可能耗尽免费 Worker 或 D1 可用量。任一关键前提缺失时保持关闭。
+
+## Android 逐题校验（下述网段和 action 适用于公开模式）
 
 1. 使用近期 Android System WebView，要求 WebMessageListener、Web Crypto、AbortSignal.any 和 timeout。缺少支持时保持本地模式。用户逐题确认后，本机产生 32 个随机字节作为本次临时校验值，用其十六进制文本、去首尾空白题干和已清理选区（无图为 null）的 JSON 数组计算 SHA-256。
 2. 单独的原生 WebView 打开固定 API 路径 `/api/solve/android-check`，只向该 HTTPS 源的主框架交付摘要。没有 Capacitor 数据桥、明文题干或题库访问入口。校验页设置 action 为 ticang_android，cData 为本次摘要。关闭或超时后销毁窗口。保持默认 User Agent，允许 challenges.cloudflare.com，禁用预放行 Cookie。仅在管理员批准后实测真实挑战。[移动端官方说明](https://developers.cloudflare.com/turnstile/get-started/mobile-implementation/) · [cData](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/widget-configurations/) · [服务端校验](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)
