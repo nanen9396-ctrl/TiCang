@@ -966,3 +966,14 @@ html:not([data-native-shell]) .ticang .view { padding-top: 32px; }
 .ocr-angle input { width: 100%; min-height: 30px; }
 .offline-banner { margin-block: 8px; color: var(--ink-2); }
 .offline-banner button { border: 0; background: transparent; color: var(--accent); font-weight: 700; }
+
+.solve-report {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(110, 130, 155, .1);
+  font: 14px/1.6 monospace;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}

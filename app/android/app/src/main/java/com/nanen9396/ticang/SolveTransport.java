@@ -1,5 +1,8 @@
 package com.nanen9396.ticang;
 
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import java.io.IOException;
@@ -14,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLException;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -32,6 +36,10 @@ final class SolveTransport {
         .connectTimeout(8, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS).build();
 
+    private static final int STATUS_SECONDS = 26;
+    private static final OkHttpClient STATUS = CLIENT.newBuilder()
+        .readTimeout(15, TimeUnit.SECONDS).callTimeout(STATUS_SECONDS, TimeUnit.SECONDS).build();
+    private final Handler timer = new Handler(Looper.getMainLooper());
     private final ConcurrentHashMap<String, Call> pending = new ConcurrentHashMap<>();
     // Empty string denotes an explicitly enabled non-trial Android server.
     private volatile String authorized;
@@ -74,6 +82,10 @@ final class SolveTransport {
     private Request request(JSONObject data, String op, String trial) throws JSONException {
         require(BuildConfig.SOLVE_ORIGIN.matches("https://([a-z0-9][a-z0-9-]*\\.)+[a-z]{2,}"));
         Request.Builder builder = new Request.Builder().header("Origin", LOCAL).header("Cache-Control", "no-store");
+        if ("diagnose".equals(op)) {
+            fields(data, "id", "op");
+            return builder.url(BASE + "/status").get().build();
+        }
         if (!trial.isEmpty()) builder.header("X-Ticang-Trial", trial);
         if ("status".equals(op)) {
             fields(data, "id", "op", "trial");
@@ -134,21 +146,49 @@ final class SolveTransport {
         }
     }
 
-    void send(PluginCall plugin) {
+    void send(PluginCall plugin, Context context) {
         try {
             JSObject data = plugin.getData();
             String id = secret(data, "id");
             String op = string(data, "op");
             String trial = data.has("trial") ? secret(data, "trial") : "";
-            Call call = CLIENT.newCall(request(data, op, trial));
-            call.timeout().timeout("solve".equals(op) ? 27 : 12, TimeUnit.SECONDS);
+            Request request = request(data, op, trial);
+            boolean statusGet = request.method().equals("GET");
+            StatusTrace trace = "diagnose".equals(op) ? new StatusTrace(context) : null;
+            OkHttpClient client = statusGet ? STATUS : CLIENT;
+            if (trace != null) {
+                // Measure an actual handshake even when the regular status connection is warm.
+                client = STATUS.newBuilder().connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
+                    .eventListener(trace).build();
+            }
+            Call call = client.newCall(request);
+            if (!statusGet) call.timeout().timeout("solve".equals(op) ? 27 : 12, TimeUnit.SECONDS);
             require(pending.putIfAbsent(id, call) == null);
+            // A blocking system lookup can outlive OkHttp cancellation. Complete the bridge
+            // independently and ignore any subsequent callback, including state updates.
+            Runnable deadline = () -> {
+                if (!pending.remove(id, call)) return;
+                call.cancel();
+                if (trace != null) plugin.resolve(trace.finish("NATIVE_TIMEOUT"));
+                else plugin.reject("TIMEOUT");
+            };
+            if (statusGet) timer.postDelayed(deadline, STATUS_SECONDS * 1000L);
             call.enqueue(new Callback() {
+                private boolean claim() {
+                    timer.removeCallbacks(deadline);
+                    return pending.remove(id, call);
+                }
+
+                private void fail(String reason) {
+                    if (!claim()) return;
+                    if (trace != null) plugin.resolve(trace.finish(reason));
+                    else plugin.reject(reason);
+                }
+
                 @Override public void onFailure(Call failed, IOException error) {
-                    pending.remove(id, failed);
-                    plugin.reject(error instanceof UnknownHostException ? "DNS" :
+                    fail(error instanceof UnknownHostException ? "DNS" :
                         error instanceof SSLException ? "TLS" :
-                        error instanceof InterruptedIOException ? "TIMEOUT" :
+                        error instanceof InterruptedIOException ? (trace == null ? "TIMEOUT" : "NATIVE_TIMEOUT") :
                         failed.isCanceled() ? "CANCELLED" : "CONNECT");
                 }
 
@@ -156,7 +196,7 @@ final class SolveTransport {
                     try (Response ignored = response) {
                         int status = response.code();
                         if (status >= 300 && status < 400) {
-                            plugin.reject("REDIRECT");
+                            fail("REDIRECT");
                             return;
                         }
                         String type = response.header("Content-Type", "");
@@ -167,7 +207,18 @@ final class SolveTransport {
                         String body = response.peekBody(65537).string();
                         require(body.length() <= 65536);
                         if (completed.isCanceled()) throw new IOException();
-                        update(op, trial, data, status, body);
+                        if (trace != null) {
+                            if (status == 200) require(new JSONObject(body).opt("enabled") instanceof Boolean);
+                            if (claim()) plugin.resolve(trace.finish(status == 200 ? "OK" : "HTTP"));
+                            return;
+                        }
+                        if (!claim()) return;
+                        try {
+                            update(op, trial, data, status, body);
+                        } catch (JSONException | IllegalArgumentException invalid) {
+                            plugin.reject("RESPONSE");
+                            return;
+                        }
                         JSObject result = new JSObject();
                         result.put("status", status);
                         result.put("type", type);
@@ -176,9 +227,7 @@ final class SolveTransport {
                     } catch (IOException error) {
                         onFailure(completed, error);
                     } catch (JSONException | IllegalArgumentException error) {
-                        plugin.reject("RESPONSE");
-                    } finally {
-                        pending.remove(id, completed);
+                        fail("RESPONSE");
                     }
                 }
             });

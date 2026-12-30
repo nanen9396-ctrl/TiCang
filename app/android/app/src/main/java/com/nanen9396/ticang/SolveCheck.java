@@ -28,7 +28,7 @@ public class SolveCheck extends Plugin {
             call.reject("INVALID");
             return;
         }
-        transport.send(call);
+        transport.send(call, getContext());
     }
 
     @PluginMethod

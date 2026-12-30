@@ -5,6 +5,7 @@ import { humanToken } from "./turnstile";
 export type SolveSite = { origin: string; siteKey: string; trial?: { activated: boolean } };
 const androidCheck = registerPlugin<{
   exchange(input: Exchange & { id: string }): Promise<{ status: number; type: string; body: string }>;
+  exchange(input: { op: "diagnose"; id: string }): Promise<{ summary: string; returnedAt: number }>;
   abortExchange(input: { id: string }): Promise<void>;
   configuration(): Promise<{ origin: string }>;
   verify(input: { binding: string }): Promise<{ challenge: string }>;
@@ -55,7 +56,8 @@ const failures: Record<string, string> = {
   DNS: "域名解析失败（DNS）",
   TLS: "安全连接失败（TLS），请检查系统时间和证书",
   CONNECT: "联网失败",
-  TIMEOUT: "云解题连接超时",
+  TIMEOUT: "云解题连接超时（原生网络）",
+  JS_DEADLINE: "云解题连接超时（JS 等待原生返回）",
   REDIRECT: "云解题响应错误（拒绝重定向）",
   RESPONSE: "云解题响应格式错误",
   INVALID: "云解题请求未获授权，请重新检查连接",
@@ -82,6 +84,12 @@ async function exchange(origin: string, signal: AbortSignal, request: Exchange):
       body: JSON.stringify(payload),
     });
   }
+  const result = await nativeRequest(signal, id => androidCheck.exchange({ id, ...request }));
+  return new Response(result.body, { status: result.status, headers: { "Content-Type": result.type } });
+}
+
+async function nativeRequest<T>(signal: AbortSignal, send: (id: string) => Promise<T>): Promise<T> {
+  checkCancelled(signal);
   const id = randomSecret();
   let rejectAbort: () => void;
   const cancelled = new Promise<never>((_, reject) => {
@@ -93,14 +101,38 @@ async function exchange(origin: string, signal: AbortSignal, request: Exchange):
   };
   signal.addEventListener("abort", abort, { once: true });
   try {
-    const result = await Promise.race([androidCheck.exchange({ id, ...request }), cancelled]);
+    const result = await Promise.race([send(id), cancelled]);
     checkCancelled(signal);
-    return new Response(result.body, { status: result.status, headers: { "Content-Type": result.type } });
+    return result;
   } catch (error) {
     checkCancelled(signal);
     throw new NativeFailure(error instanceof Error ? error.message : "CONNECT");
   } finally {
     signal.removeEventListener("abort", abort);
+  }
+}
+
+// Leave room for the 26 s native watchdog to report the failed stage over the bridge.
+const androidStatusDeadline = 31_000;
+
+export async function diagnoseStatus(cancel: AbortSignal) {
+  const start = performance.now();
+  const deadline = solveDeadline(cancel, androidStatusDeadline);
+  const prefix = "TiCang-v5 GET status ms";
+  try {
+    const { summary, returnedAt } = await nativeRequest(deadline.signal,
+      id => androidCheck.exchange({ id, op: "diagnose" }));
+    const bridge = Date.now() - returnedAt;
+    const total = Math.round(performance.now() - start);
+    const delay = bridge >= 0 && bridge <= total + 5 ? bridge : "?";
+    return prefix + " " + summary + " Java→JS≈" + delay + " total=" + total;
+  } catch (error) {
+    checkCancelled(cancel);
+    const result = deadline.signal.aborted ? "JS_DEADLINE" :
+      error instanceof NativeFailure && error.category === "INVALID" ? "UNAVAILABLE" : "BRIDGE_ERROR";
+    return prefix + " result=" + result + " Java→JS=? total=" + Math.round(performance.now() - start);
+  } finally {
+    deadline.dispose();
   }
 }
 
@@ -137,14 +169,14 @@ export async function getSolveSite(cancel: AbortSignal, onRetry: () => void): Pr
     }
   }
   for (let attempt = 0; attempt < 2; attempt++) {
-    const deadline = solveDeadline(cancel, 12_000);
+    const deadline = solveDeadline(cancel, origin ? androidStatusDeadline : 12_000);
     try {
       return await readStatus(origin, deadline.signal);
     } catch (error) {
       checkCancelled(cancel);
       if (origin && (error instanceof NativeFailure || deadline.signal.aborted)) {
-        const failure = error instanceof NativeFailure ? error : new NativeFailure("TIMEOUT");
-        if (!["DNS", "CONNECT", "TIMEOUT"].includes(failure.category)) return failure.message;
+        const failure = error instanceof NativeFailure ? error : new NativeFailure("JS_DEADLINE");
+        if (!["DNS", "CONNECT", "TIMEOUT", "JS_DEADLINE"].includes(failure.category)) return failure.message;
         if (attempt === 1) return failure.message + "。" + networkHint;
         onRetry();
         continue;
@@ -176,7 +208,7 @@ export async function activateSolveTrial(site: SolveSite, code: string, signal: 
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(seed), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const client = hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(invitation))));
-  const deadline = solveDeadline(signal, 12_000);
+  const deadline = solveDeadline(signal, 16_000);
   try {
     const response = await exchange(site.origin, deadline.signal, {
       op: "activate", payload: { code: invitation, client },

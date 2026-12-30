@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SolveActivation } from "./SolveActivation";
-import { getSolveSite, type SolveConnection } from "./solve-client";
+import { Capacitor } from "@capacitor/core";
+import { diagnoseStatus, getSolveSite, type SolveConnection } from "./solve-client";
 
 export function useSolveConnection(active: boolean, refreshWhenConnected = false) {
   const [result, setResult] = useState<SolveConnection | null>(null);
@@ -45,8 +46,59 @@ export function useSolveConnection(active: boolean, refreshWhenConnected = false
 
 export function SolveSettings() {
   const connection = useSolveConnection(true, true);
+  return <>
+    <section className="panel">
+      {connection.panel}
+      <p className="p-sub">本机录题和复习无需激活。云解题需在错题详情中逐题确认。</p>
+    </section>
+    {Capacitor.getPlatform() === "android" && <StatusDiagnostic />}
+  </>;
+}
+
+function StatusDiagnostic() {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState("");
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => () => pending.current?.abort(), []);
+
+  const run = async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setReport("");
+    setFeedback("");
+    try {
+      setReport(await diagnoseStatus(controller.signal));
+    } catch {
+      setFeedback("诊断已取消");
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(report);
+      setFeedback("诊断报告已复制");
+    } catch {
+      setFeedback("请长按报告文字复制");
+    }
+  };
+
   return <section className="panel">
-    {connection.panel}
-    <p className="p-sub">本机录题和复习无需激活。云解题需在错题详情中逐题确认。</p>
+    <h2>连接诊断</h2>
+    <p className="p-sub">仅查询一次服务状态，不发送试用凭证或题目。报告仅在本页显示，耗时单位为毫秒。</p>
+    {busy ? <>
+      <p role="status">正在诊断，最长等待 31 秒…</p>
+      <button type="button" className="choice-chip" onClick={() => pending.current?.abort()}>取消诊断</button>
+    </> : <button type="button" className="choice-chip" onClick={run}>运行连接诊断</button>}
+    {report && <>
+      <p className="solve-report">{report}</p>
+      <button type="button" className="choice-chip" onClick={copy}>复制诊断报告</button>
+    </>}
+    {feedback && <p role="status">{feedback}</p>}
   </section>;
 }

@@ -411,6 +411,10 @@ test("Android settings on an empty library: slow status, cancellation, disabled 
 test("Android status timeout retries once, retains image and permits manual recovery", async ({page}) => {
   const origin = "https://ticang.example";
   await olderAndroid(page, origin);
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 31_000 ? 2500 : ms, ...args);
+  });
   let requests = 0;
   await page.route(origin + "/**", route => {
     expect(route.request().method()).toBe("GET");
@@ -423,7 +427,7 @@ test("Android status timeout retries once, retains image and permits manual reco
   await open(page);
   const initial = await saved(page);
   await expect(page.getByText(/正在重试连接/)).toBeVisible({ timeout: 16000 });
-  await expect(page.getByText("云解题连接超时")).toBeVisible({ timeout: 16000 });
+  await expect(page.getByText(/云解题连接超时（JS 等待原生返回）/)).toBeVisible({ timeout: 16000 });
   expect(requests).toBe(2);
   await page.getByText("重试连接", { exact: true }).tap();
   await expect(page.getByLabel("云解题试用激活码")).toBeVisible();
@@ -462,4 +466,45 @@ test("activation from settings never automatically resubmits a failed POST", asy
   await page.getByText("激活云解题试用").tap();
   await expect(page.getByText(/联网失败/)).toBeVisible();
   expect(posts).toBe(1);
+});
+
+test("status diagnostic excludes stored trial, distinguishes native and bridge timeout and copies only the report", async ({page, context}) => {
+  const origin = "https://ticang.example";
+  await olderAndroid(page, origin);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.addInitScript(api => {
+    localStorage.setItem("ticang.solve-trial:" + api, "a".repeat(64));
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 31_000 ? 1800 : ms, ...args);
+    let probes = 0;
+    Object.assign(window, {
+      mockTransport: async (method: string, input: {op?: string}) => {
+        if (method === "abortExchange") return;
+        if (input.op === "status") throw Error("TIMEOUT");
+        if (input.op !== "diagnose" || Object.keys(input).sort().join() !== "id,op") throw Error("INVALID");
+        if (++probes === 1) return {
+          returnedAt: Date.now() - 1,
+          summary: "SDK=31 net=WiFi+VPN proxy=yes route=HTTP DNS-IP=4+6 TCP-IP=6 DNS=2 TCP=3 TLS=15000 code=- native=15005 result=NATIVE_TIMEOUT@TLS",
+        };
+        return new Promise(() => {});
+      },
+    });
+  }, origin);
+  await page.goto("/");
+  await page.getByRole("button", { name: "我的", exact: true }).tap();
+  await page.getByText("云解题连接 / 激活").tap();
+  await expect(page.getByText(/云解题连接超时（原生网络）/)).toBeVisible();
+  const run = page.getByText("运行连接诊断");
+  await run.tap();
+  const report = page.locator(".solve-report");
+  await expect(report).toContainText("NATIVE_TIMEOUT@TLS");
+  await page.getByText("复制诊断报告").tap();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toBe(await report.textContent());
+  expect(copied).not.toContain("a".repeat(64));
+  await run.tap();
+  await page.getByText("取消诊断").tap();
+  await expect(report).toHaveCount(0);
+  await run.tap();
+  await expect(report).toContainText("JS_DEADLINE");
 });
