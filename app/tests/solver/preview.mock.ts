@@ -179,7 +179,7 @@ test("disabled status leaves details usable without requesting a challenge", asy
   });
   await page.route("**/api/solve/status", route => route.fulfill({ json: { enabled: false } }));
   await open(page);
-  await expect(page.getByText(/云解题当前不可用/)).toBeVisible();
+  await expect(page.getByText(/云解题服务已关闭/)).toBeVisible();
   await expect(page.getByText("同意仅发送题干")).toHaveCount(0);
   await expect(page.getByLabel("正确答案")).toBeEditable();
   expect(external).toBe(0);
@@ -247,10 +247,11 @@ test("Android bridge sends a fresh commitment only after consent, then redeems i
   expect(await saved(page)).toMatchObject({ bytes: before.bytes, note: before.note, verification: "待核对" });
 });
 
-test("APK trial activation binds an invitation to this client before any question leaves the device", async ({page}) => {
-  const origin = "https://ticang-api.fixture.workers.dev";
-  const invitation = "ab".repeat(32);
+async function olderAndroid(page: Page, origin: string) {
   await page.addInitScript(api => {
+    Object.defineProperty(AbortSignal, "any", { value: undefined });
+    Object.defineProperty(AbortSignal, "timeout", { value: undefined });
+    Object.defineProperty(AbortSignal.prototype, "throwIfAborted", { value: undefined });
     Object.defineProperty(window, "androidBridge", { value: {} });
     Object.defineProperty(window, "Capacitor", { writable: true, value: {
       PluginHeaders: [{ name: "SolveCheck", methods: ["configuration", "verify", "cancel"].map(name => ({name, rtype: "promise"})) }],
@@ -262,6 +263,12 @@ test("APK trial activation binds an invitation to this client before any questio
       },
     } });
   }, origin);
+}
+
+test("APK trial activation binds an invitation to this client before any question leaves the device", async ({page}) => {
+  const origin = "https://ticang-api.fixture.workers.dev";
+  const invitation = "ab".repeat(32);
+  await olderAndroid(page, origin);
   const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" };
   let activated = false;
   let client = "";
@@ -313,4 +320,99 @@ test("APK trial activation binds an invitation to this client before any questio
   await expect(page.getByText(/无法确定/)).toBeVisible();
   expect(downstream).toBe(2);
   expect(await saved(page)).toEqual(before);
+});
+
+test("Android settings on an empty library: slow status, cancellation, disabled service and recovery", async ({page}) => {
+  const origin = "https://ticang.example";
+  await olderAndroid(page, origin);
+  let requests = 0;
+  const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" };
+  await page.route(origin + "/**", async route => {
+    const request = route.request();
+    expect(request.url()).toBe(origin + "/api/solve/status");
+    expect(request.method()).toBe("GET");
+    expect(request.postData()).toBeNull();
+    requests++;
+    if (requests <= 2) return route.abort();
+    if (requests === 3) return route.fulfill({ headers, status: 503, json: { enabled: false } });
+    if (requests === 4) return route.fulfill({ headers, json: { enabled: true } });
+    if (requests === 5) return;
+    await new Promise(resolve => setTimeout(resolve, 4500));
+    return route.fulfill({ headers, json: { enabled: true, mode: "trial", activated: false, siteKey: "test" } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "我的", exact: true }).tap();
+  await page.getByText("云解题连接 / 激活").tap();
+  await expect(page.getByText(/联网失败/)).toBeVisible();
+  expect(requests).toBe(2);
+  const retry = page.getByText("重试连接", { exact: true });
+  await retry.tap();
+  await expect(page.getByText(/服务已关闭/)).toBeVisible();
+  await retry.tap();
+  await expect(page.getByText(/响应格式错误/)).toBeVisible();
+  await expect(page.getByLabel("云解题试用激活码")).toHaveCount(0);
+  await retry.tap();
+  await expect.poll(() => requests).toBe(5);
+  await page.getByText("取消连接").tap();
+  await expect(page.getByText("已取消连接")).toBeVisible();
+  await retry.tap();
+  await expect(page.getByText("正在连接云解题…")).toBeVisible();
+  await expect(page.getByLabel("云解题试用激活码")).toBeVisible({ timeout: 8000 });
+  expect(requests).toBe(6);
+});
+
+test("Android status timeout retries once, retains image and permits manual recovery", async ({page}) => {
+  const origin = "https://ticang.example";
+  await olderAndroid(page, origin);
+  let requests = 0;
+  await page.route(origin + "/**", route => {
+    expect(route.request().method()).toBe("GET");
+    if (++requests <= 2) return;
+    return route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" },
+      json: { enabled: true, mode: "trial", activated: false, siteKey: "test" },
+    });
+  });
+  await open(page);
+  const initial = await saved(page);
+  await expect(page.getByText(/正在重试连接/)).toBeVisible({ timeout: 16000 });
+  await expect(page.getByText("云解题连接超时")).toBeVisible({ timeout: 16000 });
+  expect(requests).toBe(2);
+  await page.getByText("重试连接", { exact: true }).tap();
+  await expect(page.getByLabel("云解题试用激活码")).toBeVisible();
+  expect(requests).toBe(3);
+  expect(await saved(page)).toEqual(initial);
+});
+
+test("unconfigured APK stays local and reports missing configuration", async ({page}) => {
+  await olderAndroid(page, "");
+  const requests: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/solve")) requests.push(request.method());
+  });
+  await open(page);
+  await expect(page.getByText(/未配置云解题/)).toBeVisible();
+  await expect(page.getByLabel("正确答案")).toBeEditable();
+  expect(requests).toEqual([]);
+});
+
+test("activation from settings never automatically resubmits a failed POST", async ({page}) => {
+  const origin = "https://ticang.example";
+  await olderAndroid(page, origin);
+  const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:4189" };
+  let posts = 0;
+  await page.route(origin + "/api/solve/status", route => route.fulfill({
+    headers, json: { enabled: true, mode: "trial", activated: false, siteKey: "test" },
+  }));
+  await page.route(origin + "/api/solve/activate", route => {
+    posts++;
+    return route.abort();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "我的", exact: true }).tap();
+  await page.getByText("云解题连接 / 激活").tap();
+  await page.getByLabel("云解题试用激活码").fill("cd".repeat(32));
+  await page.getByText("激活云解题试用").tap();
+  await expect(page.getByText(/无法连接试用服务/)).toBeVisible();
+  expect(posts).toBe(1);
 });

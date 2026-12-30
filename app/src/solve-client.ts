@@ -1,3 +1,4 @@
+import { checkCancelled, solveDeadline } from "./solve-abort";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { humanToken } from "./turnstile";
 
@@ -24,7 +25,7 @@ async function authorize(site: SolveSite, host: HTMLElement, text: string, image
   const verifier = randomSecret();
   const data = new TextEncoder().encode(JSON.stringify([verifier, text, image]));
   const binding = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
-  signal.throwIfAborted();
+  checkCancelled(signal);
   const abort = () => { void androidCheck.cancel({ binding }).catch(() => {}); };
   signal.addEventListener("abort", abort, { once: true });
   try {
@@ -39,27 +40,56 @@ export type Solution = { status: "solved"; answer: string; points: string } | { 
 
 const route = "/api/solve";
 
-export async function getSolveSite(signal: AbortSignal): Promise<SolveSite | null> {
-  try {
-    let origin = "";
-    if (Capacitor.isNativePlatform()) {
-      if (Capacitor.getPlatform() !== "android") return null;
+export type SolveConnection = SolveSite | string;
+
+async function readStatus(origin: string, signal: AbortSignal): Promise<SolveConnection> {
+  const headers = origin ? trialHeaders(origin) : {};
+  const response = await fetch(origin + route + "/status", {
+    signal, headers, cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
+  });
+  const invalid = "云解题响应格式错误";
+  if (![200, 503].includes(response.status)) return "云解题响应错误（HTTP " + response.status + "）";
+  if (!response.headers.get("Content-Type")?.includes("application/json")) return invalid;
+  const data = await response.json();
+  if (data?.enabled === false) return "云解题服务已关闭或额度不可用";
+  if (!response.ok || data?.enabled !== true || typeof data.siteKey !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(data.siteKey)) return invalid;
+  if (data.mode === "trial") {
+    if (!origin || typeof data.activated !== "boolean" || (data.activated && !headers["X-Ticang-Trial"])) return invalid;
+    return { origin, siteKey: data.siteKey, trial: { activated: data.activated } };
+  }
+  if (data.mode !== undefined) return invalid;
+  return { origin, siteKey: data.siteKey };
+}
+
+export async function getSolveSite(cancel: AbortSignal, onRetry: () => void): Promise<SolveConnection> {
+  let origin = "";
+  if (Capacitor.isNativePlatform()) {
+    if (Capacitor.getPlatform() !== "android") return "此平台未配置云解题";
+    try {
       origin = (await androidCheck.configuration()).origin;
-      if (!origin || !origin.startsWith("https://") || new URL(origin).origin !== origin) return null;
+      if (!origin) return "此安装包未配置云解题";
+      if (!origin.startsWith("https://") || new URL(origin).origin !== origin) return "云解题地址配置错误";
+    } catch {
+      return "无法读取云解题配置";
     }
-    const response = await fetch(origin + route + "/status", {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
-      cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
-      ...(origin && { headers: trialHeaders(origin) }),
-    });
-    if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) return null;
-    const data = await response.json();
-    if (data?.enabled !== true || typeof data.siteKey !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.siteKey)) return null;
-    if (data.mode === "trial") {
-      return origin ? { origin, siteKey: data.siteKey, trial: { activated: data.activated === true } } : null;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const deadline = solveDeadline(cancel, 12_000);
+    try {
+      return await readStatus(origin, deadline.signal);
+    } catch (error) {
+      checkCancelled(cancel);
+      if (error instanceof SyntaxError) return "云解题响应格式错误";
+      if (!deadline.signal.aborted && !(error instanceof TypeError)) return "无法读取云解题状态";
+      if (!navigator.onLine) return "当前离线，无法连接云解题";
+      if (attempt === 1) return deadline.signal.aborted ? "云解题连接超时" : "联网失败，请检查网络或服务访问权限";
+      onRetry();
+    } finally {
+      deadline.dispose();
     }
-    return { origin, siteKey: data.siteKey };
-  } catch { return null; }
+  }
+  return "联网失败";
 }
 
 export async function activateSolveTrial(site: SolveSite, code: string, signal: AbortSignal): Promise<SolveSite> {
@@ -78,16 +108,24 @@ export async function activateSolveTrial(site: SolveSite, code: string, signal: 
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(seed), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const client = hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(invitation))));
-  signal.throwIfAborted();
-  const response = await fetch(site.origin + route + "/activate", {
-    method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-    cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: invitation, client }),
-  });
-  if (response.status === 403) throw new Error("试用码无效、已过期、已撤销或已在其他设备使用");
-  assertResponse(response);
-  if ((await response.json())?.activated !== true) throw new Error("试用激活未完成，请重试");
+  const deadline = solveDeadline(signal, 12_000);
+  try {
+    const response = await fetch(site.origin + route + "/activate", {
+      method: "POST", signal: deadline.signal,
+      cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: invitation, client }),
+    });
+    if (response.status === 403) throw new Error("试用码无效、已过期、已撤销或已在其他设备使用");
+    assertResponse(response);
+    if ((await response.json())?.activated !== true) throw new Error("试用激活未完成，请重试");
+    checkCancelled(deadline.signal);
+  } catch (error) {
+    if (!signal.aborted && deadline.signal.aborted) throw new Error("激活请求超时，请重试");
+    throw error;
+  } finally {
+    deadline.dispose();
+  }
   localStorage.setItem(storageKey, client);
   return { ...site, trial: { activated: true } };
 }
@@ -125,11 +163,11 @@ export async function solveQuestion(
     throw new SolveTrialInactive("请先激活云解题试用");
   }
   const { challenge, binding, verifier } = await authorize(site, host, text, image, cancel);
-  cancel.throwIfAborted();
+  checkCancelled(cancel);
   onVerified();
-  const timeout = AbortSignal.timeout(28_000);
+  const deadline = solveDeadline(cancel, 28_000);
   try {
-    const signal = AbortSignal.any([cancel, timeout]);
+    const { signal } = deadline;
     const issued = await fetch(site.origin + route + "/ticket", {
       method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal, cache: "no-store",
       headers: { "Content-Type": "application/json", ...trial },
@@ -149,7 +187,7 @@ export async function solveQuestion(
     });
     await assertSolveResponse(response, Boolean(site.trial));
     const result = await response.json().catch(() => {
-      signal.throwIfAborted();
+      checkCancelled(signal);
       throw new Error("解题服务返回格式无效，请重试");
     });
     if (result?.status === "uncertain" && Object.keys(result).length === 1) return { status: "uncertain" };
@@ -161,8 +199,10 @@ export async function solveQuestion(
     throw new Error("解题结果无效，请重试");
   } catch (error) {
     if (cancel.aborted) throw error;
-    if (timeout.aborted) throw new Error("解题请求超时，请重试");
+    if (deadline.signal.aborted) throw new Error("解题请求超时，请重试");
     if (error instanceof TypeError) throw new Error("无法连接解题服务，请联网后重试");
     throw error;
+  } finally {
+    deadline.dispose();
   }
 }

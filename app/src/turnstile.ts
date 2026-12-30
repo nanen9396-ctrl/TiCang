@@ -1,3 +1,4 @@
+import { checkCancelled, solveDeadline } from "./solve-abort";
 type Turnstile = {
   render: (container: HTMLElement, options: {
     sitekey: string;
@@ -42,8 +43,9 @@ function loadTurnstile() {
 
 export async function humanToken(container: HTMLElement, siteKey: string, cancel: AbortSignal) {
   const turnstile = await loadTurnstile();
-  cancel.throwIfAborted();
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(120_000)]);
+  checkCancelled(cancel);
+  const deadline = solveDeadline(cancel, 120_000);
+  const { signal } = deadline;
   let id: string | undefined;
   let abort: (() => void) | undefined;
   try {
@@ -57,6 +59,7 @@ export async function humanToken(container: HTMLElement, siteKey: string, cancel
       });
     });
   } finally {
+    deadline.dispose();
     if (abort) signal.removeEventListener("abort", abort);
     if (id !== undefined) turnstile.remove(id);
   }

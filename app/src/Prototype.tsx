@@ -65,8 +65,8 @@ import { calendarDay as localDay, planGroups, gradePractice, formatStudyDate, is
 import { useOfflineStatus } from "./offline-status";
 import type { OcrDetails } from "./ocr-quality";
 import { SolvePreview } from "./SolvePreview";
-import { SolveActivation } from "./SolveActivation";
-import { getSolveSite, solveQuestion, SolveTrialInactive, type SolveSite } from "./solve-client";
+import { SolveSettings, useSolveConnection } from "./SolveConnection";
+import { solveQuestion, SolveTrialInactive } from "./solve-client";
 import { checkCorrection, pendingAnswer } from "./answers";
 import quotes from "./quotes.json";
 import "./ticang-redesign.css";
@@ -530,27 +530,13 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
   });
   const solving = useRef<AbortController | null>(null);
   const verificationHost = useRef<HTMLDivElement>(null);
-  const [solveSite, setSolveSite] = useState<SolveSite | null>(null);
   const active = liveFlow.current.key === detailKey.current;
   useEffect(() => {
     if (!active) return;
     return () => solving.current?.abort();
   }, [active]);
-  useEffect(() => {
-    if (!active || answer || !storedQuestion?.id) return;
-    const controller = new AbortController();
-    async function refresh() {
-      if (!navigator.onLine) return;
-      const site = await getSolveSite(controller.signal);
-      if (!controller.signal.aborted) setSolveSite(site);
-    }
-    void refresh();
-    window.addEventListener("online", refresh);
-    return () => {
-      controller.abort();
-      window.removeEventListener("online", refresh);
-    };
-  }, [active, answer, storedQuestion?.id]);
+  const canConnect = active && !answer && !!storedQuestion && !storedQuestion.answer;
+  const { site: solveSite, panel, setSite: setSolveSite } = useSolveConnection(canConnect);
   const retry = async () => {
     setBusy(true);
     setError("");
@@ -774,17 +760,15 @@ function QuestionDetail({ question }: { question: StoredQuestion }) {
         </label>
         {source === "AI 生成答案" && <p>AI 生成，请对照原图核对，不保证全对</p>}
         {points && <p>{points}</p>}
-        {solveSite && !answer && active && !controlsDisabled && storedQuestion && !storedQuestion.answer &&
+        {canConnect && !controlsDisabled && panel}
+        {canConnect && !controlsDisabled && solveSite && (!solveSite.trial || solveSite.trial.activated) &&
           (prompt.trim() !== storedQuestion.prompt || ocr !== storedQuestion.ocr || prompt.trim() === "原图题（待校对）"
             ? <p>请先核对题干并保存修改，再尝试解题。</p>
             : checkCorrection(storedQuestion).answer
               ? <p>原图有明确订正，请优先重试识别订正答案。</p>
-              : solveSite.trial && !solveSite.trial.activated
-                ? <SolveActivation site={solveSite} onActivated={setSolveSite} />
-                : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
+              : <SolvePreview key={storedQuestion.id} question={storedQuestion} send={generate} />)}
         {solving.current && <button className="choice-chip" type="button" onClick={() => solving.current?.abort()}>取消解题</button>}
         <div ref={verificationHost} />
-        {!answer && !solveSite && <p>答案待生成 · 云解题当前不可用</p>}
         <div className="choice-row">
           {answer ? ["已确认", "存疑"].map(v => <button key={v} className="choice-chip" disabled={controlsDisabled}
             aria-pressed={verification === v} onClick={() => setVerification(v)}>{v}</button>)
@@ -1390,6 +1374,23 @@ function DataManagement() {
   );
 }
 
+function solveSettingsScreen(): FlowScreen {
+  return {
+    id: "solve-settings",
+    headerHeight: 54,
+    header: flow => (
+      <div className="app-header app-header-light">
+        <button type="button" className="back-button" aria-label="返回" onClick={flow.pop}><ChevronLeftIcon /></button>
+        <h1>云解题连接 / 激活</h1>
+        <span className="header-spacer" aria-hidden="true" />
+      </div>
+    ),
+    render: () => <MobileScroll className="app-screen detail-page">
+      <main className="detail-content"><SolveSettings /></main>
+    </MobileScroll>,
+  };
+}
+
 function dataManagementScreen(): FlowScreen {
   return {
     id: "data-management",
@@ -1760,6 +1761,10 @@ function HomeView({ flow }: { flow: FlowControls }) {
               {offline.size && " · " + offline.size}</p>
             {offline.status === "error" && <button onClick={offline.retry}>重试离线准备</button>}
           </div>}
+          {Capacitor.getPlatform() === "android" &&
+            <button className="menu-row" type="button" onClick={() => flow.push(solveSettingsScreen())}>
+              <span>云解题连接 / 激活</span><ChevronRightIcon className="chev" />
+            </button>}
           <button className="menu-row" type="button" onClick={() => flow.push(dataManagementScreen())}><ArchiveIcon /><span>数据管理</span><small className="val">导入、导出与清空</small><ChevronRightIcon className="chev" /></button>
           <div className="menu-row"><PersonIcon /><label>本地昵称 <KeyboardInput aria-label="本地昵称" maxLength={24} value={profile.name} onChange={(e) => setProfileField({ ...profile, name: e.target.value })} /></label></div>
           <div className="menu-row"><ClockIcon /><label>每日复习目标 <KeyboardInput aria-label="每日复习目标" type="number" min={0} max={500} value={profile.goal || ""} onChange={(e) => setProfileField({ ...profile, goal: Math.min(500, Math.max(0, Math.floor(Number(e.target.value) || 0))) })} /></label></div>
