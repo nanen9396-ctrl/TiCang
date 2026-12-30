@@ -112,6 +112,7 @@ test("formula and geometry selection is exactly the approved sanitized JPEG", as
   const preview = page.getByAltText("本次发送的选区");
   await expect(preview).toHaveJSProperty("naturalWidth", 1280);
   await expect(preview).toHaveJSProperty("naturalHeight", 640);
+  await expect(page.getByRole("button", { name: "刷新连接状态" })).toHaveCount(0);
   const image = await preview.getAttribute("src");
   expect(cleanJpeg(image!)).toBe(image);
   const exif = btoa(atob(image!.slice(jpegPrefix.length)).replace(/^../s, prefix =>
