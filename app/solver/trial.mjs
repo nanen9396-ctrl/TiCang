@@ -7,7 +7,7 @@ export const trialVisitor = async value =>
 
 export async function activeTrial(db, visitor) {
   return Boolean(visitor && await db.prepare(`SELECT 1 FROM solve_trials
-    WHERE visitor=? AND revoked=0 AND expires>unixepoch()`).bind(visitor).first());
+    WHERE visitor=? AND revoked=0 AND expires>unixepoch() AND used_total<total_limit`).bind(visitor).first());
 }
 
 export async function activateTrial(db, body) {
@@ -19,7 +19,7 @@ export async function activateTrial(db, body) {
   // Same-client retry recovers from a dropped reply. A different client can
   // never claim an already redeemed invitation.
   const row = await db.prepare(`UPDATE solve_trials SET visitor=?
-    WHERE code_digest=? AND (visitor IS NULL OR visitor=?) AND revoked=0 AND expires>unixepoch()
+    WHERE code_digest=? AND (visitor IS NULL OR visitor=?) AND revoked=0 AND expires>unixepoch() AND used_total<total_limit
     AND NOT EXISTS (SELECT 1 FROM solve_trials WHERE visitor=? AND code_digest<>?)
     AND EXISTS (SELECT 1 FROM solve_admission)
     RETURNING visitor`).bind(visitor, code, visitor, visitor, code).first();

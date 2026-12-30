@@ -416,7 +416,7 @@ test("workers.dev refuses public mode, and trial activation needs an invitation,
 });
 
 test("trial credentials, approved payload and live grants gate one-use tickets and atomic UTC-day quotas", async t => {
-  const { db, env, issue, send, mock, calls, checks, native, invite, activate } = trialHarness(t);
+  const { db, env, request, issue, send, mock, calls, checks, native, invite, activate } = trialHarness(t);
   const client = "aa".repeat(32), other = "bb".repeat(32), verifier = "cc".repeat(32);
   const prompt = "合成题";
   const binding = await digest(JSON.stringify([verifier, prompt, null]));
@@ -461,11 +461,19 @@ test("trial credentials, approved payload and live grants gate one-use tickets a
   const replies = await Promise.all([...proofs, proofs[0]].map(ticket => solve(ticket, client)));
   assert.equal(replies.filter(r => r.status === 200).length, 1);
   assert.equal((await check(client, "over-daily")).status, 429);
+  assert.equal((await (await request("/status", undefined, native(client))).json()).activated, true);
   db.exec("UPDATE solve_trials SET day=date('now','-1 day')");
   const reply = await check(client, "day-two");
   assert.equal(reply.status, 200);
   assert.equal((await solve((await reply.json()).ticket, client)).status, 200);
-  assert.equal((await check(client, "over-total")).status, 429);
+  const exhausted = await check(client, "over-total");
+  assert.equal(exhausted.status, 403);
+  assert.deepEqual(await exhausted.json(), { error: "trial" });
+  assert.equal((await (await request("/status", undefined, native(client))).json()).activated, false);
+  assert.equal((await activate(firstCode, client)).status, 403);
+  const replacementCode = "33".repeat(32);
+  await invite(replacementCode);
+  assert.equal((await activate(replacementCode, "dd".repeat(32))).status, 200);
   const revoked = (await (await check(other, "before-revoke")).json()).ticket;
   const checkCount = checks.length;
   db.prepare("UPDATE solve_trials SET revoked=1 WHERE code_digest=?").run(await digest(otherCode));
