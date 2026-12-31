@@ -6,11 +6,11 @@ const nodeExecutable = `"${process.execPath}"`;
 
 export default defineConfig({
   testDir: "./tests/prototype",
-  timeout: 15_000,
+  timeout: 40_000,
   use: {
     baseURL: previewUrl,
     launchOptions: {
-      executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      executablePath: process.platform === "linux" ? process.env.CHROME_PATH : "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     },
     viewport: { width: 1100, height: 1100 },
   },

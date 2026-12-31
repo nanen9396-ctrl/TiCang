@@ -80,7 +80,28 @@ function parseQuestion(value: unknown): StoredQuestion {
       return { at: review.at, mastered: review.mastered };
     });
   }
+  const crop = value.crop;
+  let selection: StoredQuestion["crop"];
+  if (crop !== undefined) {
+    if (!isRecord(crop)) fail("题目选区无效");
+    const { left, top, right, bottom } = crop;
+    if (typeof left !== "number" || typeof top !== "number" ||
+        typeof right !== "number" || typeof bottom !== "number" ||
+        !(0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1)) {
+      fail("题目选区无效");
+    }
+    selection = { left, top, right, bottom };
+  }
+  const metadata: Record<string, string> = {};
+  for (const key of ["ocr", "source", "answerAt", "verification", "points", "reason", "sample", "workingAnswer", "latexNote"]) {
+    const field = value[key];
+    if (field === undefined) continue;
+    if (typeof field !== "string" || (key === "answerAt" && !isIsoTimestamp(field))) fail("题目附加信息无效");
+    metadata[key] = field;
+  }
   return {
+    ...metadata,
+    ...(selection && { crop: selection }),
     id: id as string,
     prompt: prompt as string,
     answer: answer as string,
@@ -105,7 +126,7 @@ export async function createBackupBlob(
   for (const question of questions) {
     encodedQuestions.push({
       ...question,
-      image: question.image.size === 0 && question.image.type === ""
+      image: question.image.size === 0
         ? null
         : { type: question.image.type, base64: await blobToBase64(question.image) },
     });

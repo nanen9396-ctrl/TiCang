@@ -22,7 +22,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "prebuild": "node scripts/check-mobile-runtime.mjs && node scripts/prepare-ocr-assets.mjs",
-    "build": "tsc && vite build && node scripts/prepare-sites-build.mjs",
+    "build": "tsc && vite build && node scripts/prepare-sites-build.mjs && node scripts/cache-web.mjs",
     "prepare:native": "node scripts/prepare-native-build.mjs",
     "native:sync": "pnpm run build && pnpm run prepare:native && cap sync && node scripts/normalize-capacitor-spm-paths.mjs",
     "native:android": "pnpm run native:sync && cap open android",

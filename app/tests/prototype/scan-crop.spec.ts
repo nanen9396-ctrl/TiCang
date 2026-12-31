@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// These tests resume a previously selected bank. First-run selection is covered in competition/core.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ticang.bank", JSON.stringify({ target: "大学课程", subject: "高等数学" }));
+  });
+});
+
 async function openSyntheticPhoto(page: Page) {
   await page.route("**/src/ocr.ts*", (route) => route.fulfill({
     contentType: "application/javascript",

@@ -1,3 +1,4 @@
+import { checkCorrection } from "./answers";
 import type { StoredQuestion } from "./wrongbook-model";
 
 const requestResult = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -82,6 +83,34 @@ export async function importQuestions(
     }
     await Promise.all([...writes, complete]);
     return { added, skipped };
+  } finally {
+    db.close();
+  }
+}
+
+export async function writeGeneratedAnswer(question: StoredQuestion, generated: { answer: string; points: string }, signal: AbortSignal) {
+  const db = await database();
+  try {
+    const transaction = db.transaction("questions", "readwrite");
+    const done = transactionResult(transaction);
+    const store = transaction.objectStore("questions");
+    let updated: StoredQuestion | undefined;
+    const read = requestResult(store.get(question.id)).then((current: StoredQuestion | undefined) => {
+      if (signal.aborted || !current || current.answer || current.prompt !== question.prompt || current.ocr !== question.ocr ||
+          current.createdAt !== question.createdAt || current.updatedAt !== question.updatedAt ||
+          current.answerAt !== question.answerAt || checkCorrection(current).answer) return;
+      updated = {
+        ...current,
+        answer: generated.answer,
+        points: generated.points,
+        source: "AI 生成答案",
+        verification: "待核对",
+        answerAt: new Date().toISOString(),
+      };
+      return requestResult(store.put(updated));
+    });
+    await Promise.all([read, done]);
+    return updated;
   } finally {
     db.close();
   }

@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// These tests resume a previously selected bank. First-run selection is covered in competition/core.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ticang.bank", JSON.stringify({ target: "大学课程", subject: "高等数学" }));
+  });
+});
+
 const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l2Y+WQAAAABJRU5ErkJggg==", "base64");
 
 async function manualEntry(page: Page, prompt = "请完成这道题。") {
@@ -11,15 +18,15 @@ async function manualEntry(page: Page, prompt = "请完成这道题。") {
 
 async function openNewQuestionDetail(page: Page, prompt = "请完成这道题。") {
   await page.getByRole("button", { name: "保存错题", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "确认错题" })).toHaveCount(0);
-  await page.getByRole("button", { name: "待分类", exact: true }).click();
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
+  await page.getByRole("button", { name: "大学课程", exact: true }).click();
   await page.getByTestId("flow-current").getByRole("button").filter({ hasText: prompt }).click();
 }
 
 test("saves custom classification, restores its library and reuses historic choices", async ({ page }) => {
   await manualEntry(page);
-  await page.getByLabel("正确答案").fill("示例答案");
   await openNewQuestionDetail(page);
+  await page.getByLabel("正确答案").fill("示例答案");
   await page.getByRole("textbox", { name: "学习目标", exact: true }).fill("  教师资格证  ");
   await page.getByRole("textbox", { name: "科目", exact: true }).fill("  教育知识与能力  ");
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
@@ -33,7 +40,7 @@ test("saves custom classification, restores its library and reuses historic choi
   await expect(page.getByText("第 1 / 1 题")).toBeVisible();
   await expect(page.getByAltText("原题图片")).toBeVisible();
   await page.getByRole("button", { name: "显示答案" }).click();
-  await expect(page.getByText("正确答案：示例答案")).toBeVisible();
+  await expect(page.getByText("示例答案")).toBeVisible();
   await manualEntry(page, "另一道需要分类的题。");
   await openNewQuestionDetail(page, "另一道需要分类的题。");
   await expect(page.getByRole("region", { name: "学习目标", exact: true }).getByRole("button", { name: "教师资格证", exact: true })).toBeVisible();
@@ -43,8 +50,8 @@ test("saves custom classification, restores its library and reuses historic choi
 test("saves unknown and blank classification to the uncategorized library", async ({ page }) => {
   await manualEntry(page);
   await openNewQuestionDetail(page);
-  await expect(page.getByRole("textbox", { name: "学习目标", exact: true })).toHaveValue("待分类");
-  await expect(page.getByRole("textbox", { name: "科目", exact: true })).toHaveValue("待分类");
+  await expect(page.getByRole("textbox", { name: "学习目标", exact: true })).toHaveValue("大学课程");
+  await expect(page.getByRole("textbox", { name: "科目", exact: true })).toHaveValue("高等数学");
   await page.getByRole("textbox", { name: "学习目标", exact: true }).fill("  ");
   await page.getByRole("textbox", { name: "科目", exact: true }).fill("");
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
@@ -111,7 +118,7 @@ test("keeps long classification text within category, library and review content
   await page.getByRole("button", { name: "全部错题", exact: true }).click();
   await expect.poll(() => fitsParent('[data-testid="flow-current"] .q-meta')).toBe(true);
   await page.getByRole("button", { name: "搜索与练习", exact: true }).click();
-  await expect.poll(() => fitsParent(".question-row div")).toBe(true);
+  await expect.poll(() => fitsParent(".result-summary > span")).toBe(true);
   await page.getByRole("button", { name: "顺序刷题" }).click();
   await expect.poll(() => fitsParent(".review-meta")).toBe(true);
 });

@@ -17,3 +17,16 @@ test("moving at the edge keeps size, and resize cannot invert the box", () => {
   const resized = crop.adjustCrop(initial, { x: .2, y: .3 }, { x: .9, y: .9 }, "nw");
   assert.ok(resized.left < resized.right && resized.top < resized.bottom);
 });
+
+test("rotated camera photos fit WebKit while enlargement preserves a large unrotated crop", () => {
+  const photo = { width: 4032, height: 3024 };
+  const settings = { contrast: false, rotation: 0, enlarge: true };
+  const original = crop.ocrGeometry(photo, settings);
+  assert.equal(original.canvasWidth, photo.width);
+  assert.equal(original.canvasHeight, photo.height);
+  for (const rotation of [-15, 15]) {
+    const rotated = crop.ocrGeometry(photo, { ...settings, rotation });
+    assert.ok(rotated.canvasWidth * rotated.canvasHeight <= 16_777_216);
+    assert.ok(rotated.canvasWidth > rotated.width && rotated.canvasHeight > rotated.height);
+  }
+});

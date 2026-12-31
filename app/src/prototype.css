@@ -323,6 +323,8 @@ button {
   margin-top: 0;
 }
 
+.scan-save-original { grid-column: 1 / -1; }
+
 .scan-progress {
   padding: 13px 16px;
   border-radius: 14px;
@@ -825,3 +827,153 @@ button.question-row {
 .scan-crop-keyboard { font-size: 11px !important; margin-top: 8px !important; }
 .scan-crop-reset { margin-top: 14px; padding: 10px 16px; border: 1px solid #7da6ff; border-radius: 12px; color: #fff; background: #102654; }
 .device-screen .scan-crop-surface button:focus-visible, .device-screen .scan-crop-reset:focus-visible { outline: 2px solid #fff !important; outline-offset: -4px; }
+
+.bank-button {
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  width: 100%;
+  min-height: 44px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  border: none;
+}
+.app-header { grid-template-columns: 44px minmax(0,1fr) 44px; }
+.flash .review-image, .review-card .review-image { max-height: none; }
+
+html:not([data-native-shell]) .ticang .view { padding-top: 32px; }
+.flow-stack button:not(.scan-crop-handle,.scan-crop-move) {
+  min-height: 44px;
+  min-width: 44px;
+  transition: background-color 180ms, box-shadow 180ms, filter 180ms;
+}
+.flow-stack button:focus-visible, .flow-stack summary:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (hover:hover) {
+  .flow-stack button:enabled:hover { filter: brightness(.94); }
+}
+.flow-stack button:enabled:active { filter: brightness(.86); }
+.flow-stack :is(input,textarea) { scroll-margin-block: 72px; font-size: 16px; }
+.flow-stack .choice-row { gap: 8px; margin: 10px 0; }
+.flow-stack .results select {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 10px 14px;
+  border-radius: 14px;
+  font: inherit;
+  width: 100%;
+  min-height: 44px;
+}
+.results { margin: 10px 0 24px; }
+.results > small { color: var(--ink-2); display: block; margin: 12px 0; }
+.result {
+  margin: 12px 0;
+  box-shadow: var(--shadow-card);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 14px 14px 4px;
+}
+.flow-stack .result-summary {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: none;
+  width: 100%;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.result-summary :is(strong,small,span) { display: block; line-height: 1.65; }
+.result-summary small { color: var(--ink-2); }
+.result-summary strong { margin: 4px 0; }
+.thumb { width: 74px; height: 70px; border-radius: 9px; object-fit: contain; background: white; }
+.result-actions { display: flex; justify-content: space-around; gap: 8px; margin-top: 8px; border-top: 1px solid var(--line); }
+.flow-stack :is(.result-actions button,.search-toggle,.paper button) {
+  background: transparent;
+  font-weight: 700;
+  border: 0;
+  color: var(--accent);
+}
+.mistakes summary { line-height: 44px; color: var(--ink-2); }
+.paper {
+  position: relative;
+  margin: 24px 4px;
+  padding: 26px 16px 6px;
+  background: #fff1bc;
+  color: #443721;
+  box-shadow: 2px 6px 15px #412e1626;
+  transform: rotate(-1deg);
+}
+.paper::before {
+  content:"";
+  position: absolute;
+  height: 26px;
+  width: 98px;
+  background: #d8bf87a6;
+  top: -12px;
+  left: calc(50% - 49px);
+  transform: rotate(4deg);
+}
+.flow-stack .paper textarea {
+  background: repeating-linear-gradient(transparent 0 29px,#c9ad7044 29px 30px);
+  color: inherit;
+  border: none;
+  width: 100%;
+  font: 19px/30px "Kaiti SC","KaiTi","STKaiti","楷体",sans-serif;
+}
+.paper div { display: flex; align-items: center; justify-content: space-between; }
+.flow-stack .paper button { color: #513d1a; }
+.ticang .sheet { max-height: 92%; overflow-y: auto; }
+.ticang .sheet[data-state] { animation-duration: .2s; }
+.flow-stack .choice-chip[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+@media (prefers-reduced-motion:reduce) {
+  .flow-stack *, .flow-stack *::before { animation: none !important; transition: none !important; }
+}
+
+.daily { margin: 8px 2px 14px; overflow-wrap: anywhere; }
+.daily p { margin: 4px 0; color: var(--ink-2); line-height: 1.55; font-size: 13px; }
+.daily .motto { color: var(--ink); font: 600 16px/1.6 "Kaiti SC", "KaiTi", serif; }
+.daily div, .ticang .recent { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.daily a { color: var(--ink-2); font-size: 12px; text-decoration: none; min-height: 44px; display: flex; align-items: center; }
+.ticang .daily button { flex: none; font-size: 13px; color: var(--accent); }
+.ticang .recent { font-size: 17px; font-weight: 750; width: 100%; margin-top: 14px; }
+.recent svg { transition: transform .2s; }
+.recent[aria-expanded=true] svg { transform: rotate(90deg); }
+.recent-list { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s; }
+.recent-list > div { overflow: hidden; }
+.recent[aria-expanded=true] + .recent-list { grid-template-rows: 1fr; }
+
+.ocr-hints, .formula-fields {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.ocr-hints p { margin: 6px 0; }
+.ocr-transcription, .local-math-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ocr-hints mark { background: #ffe485; color: #302200; }
+.formula-fields summary, .ocr-angle { min-height: 44px; align-content: center; cursor: pointer; }
+.formula-fields fieldset { padding: 0; border: 0; min-inline-size: 0; }
+.ocr-angle { display: grid; gap: 4px; padding-block: 8px; }
+.ocr-angle input { width: 100%; min-height: 30px; }
+.offline-banner { margin-block: 8px; color: var(--ink-2); }
+.offline-banner button { border: 0; background: transparent; color: var(--accent); font-weight: 700; }
+
+.solve-report {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(110, 130, 155, .1);
+  font: 14px/1.6 monospace;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}

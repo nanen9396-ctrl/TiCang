@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// These tests resume a previously selected bank. First-run selection is covered in competition/core.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ticang.bank", JSON.stringify({ target: "大学课程", subject: "高等数学" }));
+  });
+});
+
 const tinyPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l2Y+WQAAAABJRU5ErkJggg==",
   "base64",
@@ -371,7 +378,7 @@ test("retries a failed initial load without losing the confirmation form", async
   await installControlledQuestionLoad(page);
   await openManualEntry(page);
   await page.getByLabel("识别结果").fill("加载失败时保留的题目");
-  await page.getByLabel("正确答案").fill("保留的答案");
+  await page.getByPlaceholder("记录错误原因或解题提醒").fill("保留的笔记");
 
   await settleQuestionLoad(page, "fail");
   const confirmation = page.getByTestId("flow-current");
@@ -387,7 +394,7 @@ test("retries a failed initial load without losing the confirmation form", async
   await settleQuestionLoad(page, "succeed");
 
   await expect(page.getByLabel("识别结果")).toHaveValue("加载失败时保留的题目");
-  await expect(page.getByLabel("正确答案")).toHaveValue("保留的答案");
+  await expect(page.getByPlaceholder("记录错误原因或解题提醒")).toHaveValue("保留的笔记");
   await expect(page.getByRole("button", { name: "保存错题" })).toBeEnabled();
 });
 
@@ -644,11 +651,11 @@ test("offers separate camera and gallery inputs", async ({ page }) => {
 test("previews a selected image and opens editable manual entry", async ({ page }) => {
   await openManualEntry(page);
 
-  await expect(page.getByRole("heading", { name: "确认错题" })).toBeVisible();
+  await expect(page.locator(".confirm-page")).toBeVisible();
   await expect(page.getByText("等待手动录入")).toBeVisible();
   await expect(page.getByLabel("识别结果")).toBeEditable();
   await expect(page.getByRole("button", { name: "解答题", exact: true })).toBeEnabled();
-  await expect(page.getByText("正确答案")).toBeVisible();
+  await expect(page.getByText(/其余答案待生成/)).toBeVisible();
   await expect(page.getByText("个人笔记")).toBeVisible();
 });
 
@@ -673,13 +680,12 @@ test("rejects non-image and oversized files before OCR", async ({ page }) => {
 test("saves a wrong question and restores it after reload", async ({ page }) => {
   await openManualEntry(page);
   await page.getByLabel("识别结果").fill("设函数 f(x)=x²，求导数。");
-  await page.getByLabel("正确答案").fill("2x");
   await page.getByPlaceholder("记录错误原因或解题提醒").fill("注意幂函数求导公式");
   await page.getByRole("button", { name: "保存错题" }).click();
 
-  await expect(page.getByRole("status").filter({ hasText: "先放进「待分类」" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "已录入 · 大学课程" })).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "待分类", exact: true }).click();
+  await page.getByRole("button", { name: "大学课程", exact: true }).click();
   const detail = page.getByTestId("flow-current");
   await expect(detail.getByRole("button", { name: /设函数 f/ })).toBeVisible();
   await page.getByRole("button", { name: "返回", exact: true }).click();
@@ -687,7 +693,7 @@ test("saves a wrong question and restores it after reload", async ({ page }) => 
   await expect(page.getByText("1 / 1", { exact: true })).toBeVisible();
   await expect(page.getByAltText("原题图片")).toBeVisible();
   await page.getByRole("button", { name: "显示答案" }).click();
-  await expect(page.getByText("2x", { exact: true })).toBeVisible();
+  await expect(page.getByText("答案待生成", { exact: true })).toBeVisible();
 });
 
 test("disables review actions for an empty library", async ({ page }) => {
@@ -695,7 +701,7 @@ test("disables review actions for an empty library", async ({ page }) => {
   await page.getByRole("button", { name: "公务员考试" }).click();
   await page.getByRole("button", { name: "搜索与练习" }).click();
 
-  await expect(page.getByText("还没有错题，先拍照录入一道吧")).toBeVisible();
+  await expect(page.getByText("没有匹配的题目")).toBeVisible();
   await expect(page.getByRole("button", { name: "顺序刷题" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "乱序刷题" })).toBeDisabled();
 });
@@ -725,7 +731,7 @@ test("searches every approved question field within the current library", async 
   }
   for (const excludedQuery of ["跨组唯一词", "id-secret-needle", "2099-created-secret"]) {
     await search.fill(excludedQuery);
-    await expect(library.getByText("没有找到匹配的错题")).toBeVisible();
+    await expect(library.getByText("没有匹配的题目")).toBeVisible();
   }
 });
 
@@ -738,7 +744,7 @@ test("edits a question while preserving its image identity fields", async ({ pag
   });
   await page.getByRole("button", { name: "全部错题" }).click();
   await questionCard(page, /原题/).click();
-  await expect(page.getByAltText("原题图片")).toBeVisible();
+  await expect(page.getByText("图片无法显示")).toBeVisible();
   await page.getByLabel("题目文字").fill("修改后的题目");
   await page.getByLabel("正确答案").fill("修改后的答案");
   await page.getByRole("button", { name: "线性代数", exact: true }).click();
@@ -782,13 +788,15 @@ test("removes a delayed deletion from a live review queue and clamps the index",
   await page.getByRole("button", { name: "顺序刷题" }).click();
   await page.getByRole("button", { name: "下一题" }).click();
   const review = page.getByTestId("flow-current");
-  await expect(review.getByRole("heading", { name: "复习中延迟删除" })).toBeVisible();
+  await review.getByRole("button", { name: "显示答案" }).click();
+  await expect(review.getByText("题干 · 复习中延迟删除")).toBeVisible();
 
   await settleControlledStoreWrite(page, "complete");
-  await expect(review.getByRole("heading", { name: "复习中延迟删除" })).toHaveCount(0);
-  await expect(review.getByRole("heading", { name: "保留的第一题" })).toBeVisible();
+  await expect(review.getByText("题干 · 复习中延迟删除")).toHaveCount(0);
+  await review.getByRole("button", { name: "显示答案" }).click();
+  await expect(review.getByText("题干 · 保留的第一题")).toBeVisible();
   await expect(review.getByText("第 1 / 1 题")).toBeVisible();
-  await expect(review.getByAltText("原题图片")).toBeVisible();
+  await expect(review.getByText("原图无法显示，请核对题干")).toBeVisible();
 });
 
 test("empties a live review queue when a delayed clear completes", async ({ page }) => {
@@ -806,11 +814,12 @@ test("empties a live review queue when a delayed clear completes", async ({ page
   await page.getByRole("button", { name: "搜索与练习" }).click();
   await page.getByRole("button", { name: "顺序刷题" }).click();
   const review = page.getByTestId("flow-current");
-  await expect(review.getByRole("heading", { name: "复习中延迟清空" })).toBeVisible();
+  await review.getByRole("button", { name: "显示答案" }).click();
+  await expect(review.getByText("题干 · 复习中延迟清空")).toBeVisible();
 
   await settleControlledStoreWrite(page, "complete");
   await expect(review.getByText("还没有可复习的错题")).toBeVisible();
-  await expect(review.getByRole("heading", { name: "复习中延迟清空" })).toHaveCount(0);
+  await expect(review.getByText("题干 · 复习中延迟清空")).toHaveCount(0);
   await expect(review.getByAltText("原题图片")).toHaveCount(0);
 });
 
@@ -915,6 +924,7 @@ test("locks and synchronizes a reopened detail during a delayed save", async ({ 
   await installControlledStoreWrite(page);
   await page.getByLabel("题目文字").fill("版本 B");
   await page.getByLabel("正确答案").fill("答案 B");
+  await page.getByRole("button", { name: "存疑" }).click();
   await page.getByRole("textbox", { name: "学习目标", exact: true }).fill("教师资格证");
   await page.getByRole("textbox", { name: "科目", exact: true }).fill("教育知识与能力");
   await page.getByRole("button", { name: "保存修改" }).click();
@@ -944,9 +954,9 @@ test("locks and synchronizes a reopened detail during a delayed save", async ({ 
   await page.reload();
   const durable = await page.evaluate(async () => {
     const stored = (await (await import("/src/wrongbook-store.ts")).listQuestions())[0];
-    return { prompt: stored.prompt, answer: stored.answer };
+    return { prompt: stored.prompt, answer: stored.answer, source: stored.source, verification: stored.verification };
   });
-  expect(durable).toEqual({ prompt: "版本 B", answer: "答案 B" });
+  expect(durable).toEqual({ prompt: "版本 B", answer: "答案 B", source: "用户修改", verification: "存疑" });
 });
 
 test("keeps question detail open when an edit transaction aborts", async ({ page }) => {
@@ -1002,27 +1012,27 @@ test("shows OCR progress and opens the recognized text for correction", async ({
   await expect(page.getByText("正在识别")).toBeVisible();
   await expect(page.getByText("50%")).toBeVisible();
   await expect(page.getByTestId("flow-current").getByRole("button", { name: "手动录入", exact: true })).toBeDisabled();
-  await expect(page.getByRole("heading", { name: "确认错题" })).toBeVisible();
+  await expect(page.locator(".confirm-page")).toBeVisible();
   await expect(page.getByLabel("识别结果")).toHaveValue("识别出的题目");
 });
 
-test("suggests the question type from OCR without bypassing the pending classification", async ({ page }) => {
+test("suggests the question type from OCR without overriding the selected bank", async ({ page }) => {
   await stubOcr(page, `return "设 A 为三阶矩阵，证明 A 的特征值均为实数。";`);
   await page.goto("/");
   await page.getByTestId("home-gallery-input").setInputFiles({ name: "question.png", mimeType: "image/png", buffer: tinyPng });
   await page.getByRole("button", { name: "开始识别" }).click();
 
-  await expect(page.getByRole("heading", { name: "确认错题" })).toBeVisible();
+  await expect(page.locator(".confirm-page")).toBeVisible();
   await expect(page.getByRole("button", { name: "证明题", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "解答题", exact: true }).click();
   await expect(page.getByRole("button", { name: "解答题", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "保存错题", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "先放进「待分类」" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "已录入 · 大学课程" })).toBeVisible();
   const fields = await page.evaluate(async () => {
     const [question] = await (await import("/src/wrongbook-store.ts")).listQuestions();
     return [question.target, question.subject, question.questionType];
   });
-  expect(fields).toEqual(["待分类", "待分类", "解答题"]);
+  expect(fields).toEqual(["大学课程", "高等数学", "解答题"]);
 });
 
 test("ignores a late OCR result after leaving the scan screen", async ({ page }) => {
@@ -1044,7 +1054,7 @@ test("ignores a late OCR result after leaving the scan screen", async ({ page })
 
   await page.waitForTimeout(400);
   await expect(page.getByRole("heading", { name: /，题仓用户$/ })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "确认错题" })).toHaveCount(0);
+  await expect(page.locator(".confirm-page")).toHaveCount(0);
   expect(await page.evaluate(() => (window as typeof window & { __ocrAborted?: boolean }).__ocrAborted)).toBe(true);
 });
 
@@ -1065,6 +1075,6 @@ test("explains an empty OCR result and keeps manual correction available", async
   await page.getByTestId("home-gallery-input").setInputFiles({ name: "question.png", mimeType: "image/png", buffer: tinyPng });
   await page.getByRole("button", { name: "开始识别" }).click();
 
-  await expect(page.getByText("未识别到清晰文字，请手动录入")).toBeVisible();
+  await expect(page.getByText("未识别到清晰文字，可直接保存原图")).toBeVisible();
   await expect(page.getByLabel("识别结果")).toBeEditable();
 });

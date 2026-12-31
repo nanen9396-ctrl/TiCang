@@ -26,6 +26,16 @@ export type StoredQuestion = {
   id: string;
   prompt: string;
   answer: string;
+  crop?: import("./question-crop").Crop;
+  ocr?: string;
+  source?: string;
+  answerAt?: string;
+  verification?: string;
+  points?: string;
+  reason?: string;
+  sample?: string;
+  workingAnswer?: string;
+  latexNote?: string;
   target: string;
   subject: string;
   questionType: QuestionType;
