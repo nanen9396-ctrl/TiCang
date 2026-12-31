@@ -1950,5 +1950,13 @@ export default function Prototype() {
     [bank, chooseBank, questions, loadState, loadError, toast, showToast, retryQuestionLoad, pendingQuestionIds, dataMutationPending, saveQuestion, saveGeneratedAnswer, editQuestion, removeQuestion, importQuestionBatch, clearAllQuestions],
   );
 
-  return <WrongbookContext.Provider value={session}><MotionConfig reducedMotion="user"><FlowStack initial={homeScreen} /></MotionConfig></WrongbookContext.Provider>;
+  return (
+    <WrongbookContext.Provider value={session}>
+      <MotionConfig reducedMotion="user">
+        <div className="ticang-theme">
+          <FlowStack initial={homeScreen} />
+        </div>
+      </MotionConfig>
+    </WrongbookContext.Provider>
+  );
 }
